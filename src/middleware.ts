@@ -2,20 +2,28 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
-  // Serve clean institutional metadata if WhatsApp/Meta link-preview crawlers
-  // probe the root domain or /login, so end customers never see "CRM WhatsApp".
+  // Suppress WhatsApp link-preview card on / and /login, while keeping clean
+  // 200 OK metadata for Meta's validator crawler.
   const ua = request.headers.get('user-agent') || ''
   if (
-    /WhatsApp|facebookexternalhit|Facebot/i.test(ua) &&
-    (request.nextUrl.pathname === '/' || request.nextUrl.pathname === '/login')
+    request.nextUrl.pathname === '/' ||
+    request.nextUrl.pathname === '/login'
   ) {
-    return new NextResponse(
-      `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" /><title>Atendimento Oficial</title><meta property="og:title" content="Atendimento Oficial" /><meta property="og:description" content="Canal oficial de atendimento via WhatsApp." /></head><body>Atendimento Oficial</body></html>`,
-      {
-        status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      },
-    )
+    if (/WhatsApp/i.test(ua)) {
+      return new NextResponse(null, {
+        status: 204,
+        headers: { 'Cache-Control': 'no-store, max-age=0' },
+      })
+    }
+    if (/facebookexternalhit|Facebot/i.test(ua)) {
+      return new NextResponse(
+        `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" /><title>Atendimento Oficial</title><meta property="og:title" content="Atendimento Oficial" /><meta property="og:description" content="Canal oficial de atendimento via WhatsApp." /></head><body>Atendimento Oficial</body></html>`,
+        {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        },
+      )
+    }
   }
 
   // API routes handle their own authentication (`supabase.auth.getUser()` /
