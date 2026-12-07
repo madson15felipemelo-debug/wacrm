@@ -274,4 +274,18 @@ describe('validateTemplatePayload — integration', () => {
       }),
     ).toThrow(/exactly 1 sample/);
   });
+  it('preserves exact URL buttons without rewriting to tinyurl or /r/wa', () => {
+    const payload: TemplatePayload = {
+      ...baseValid,
+      buttons: [
+        { type: 'URL', text: 'Negociar aqui', url: 'https://wa.me/5547999999999?text=Oi' },
+      ],
+    };
+    validateTemplatePayload(payload);
+    const btn = payload.buttons?.[0];
+    expect(btn?.type).toBe('URL');
+    if (btn?.type === 'URL') {
+      expect(btn.url).toBe('https://wa.me/5547999999999?text=Oi');
+    }
+  });
 });

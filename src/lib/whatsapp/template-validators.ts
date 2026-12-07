@@ -334,7 +334,6 @@ function inferSampleForPlaceholder(rawToken: string, index1Based: number): strin
  */
 export function normalizeTemplatePayload(
   payload: TemplatePayload,
-  publicOrigin?: string,
 ): TemplatePayload {
   // 1. Convert named variables in body_text (e.g. {{NOME}} -> {{1}})
   if (typeof payload.body_text === 'string' && payload.body_text.includes('{{')) {
@@ -402,20 +401,9 @@ export function normalizeTemplatePayload(
     }
   }
 
-  // 3. Normalize buttons: auto-prepend https:// on URLs, rewrite direct wa.me/whatsapp.com
-  // links to our domain redirect (/r/wa/<phone>) so Meta doesn't reject with 2388081,
-  // and group QUICK_REPLY first.
+  // 3. Normalize buttons: auto-prepend https:// only when scheme is missing,
+  // preserve the exact URL provided by the user, and group QUICK_REPLY first.
   if (Array.isArray(payload.buttons) && payload.buttons.length > 0) {
-    const rawOrigin =
-      publicOrigin ||
-      (typeof window !== 'undefined' ? window.location.origin : '') ||
-      (process.env.VERCEL_PROJECT_PRODUCTION_URL
-        ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
-        : process.env.NEXT_PUBLIC_SITE_URL || 'https://wacrm-phi.vercel.app');
-    const safeOrigin = /^https:\/\/(?!localhost|127\.0\.0\.1|crm\.example\.com)/i.test(rawOrigin)
-      ? rawOrigin.replace(/\/$/, '')
-      : 'https://wacrm-phi.vercel.app';
-
     const normalizedButtons = payload.buttons.map((b) => {
       if (b.type === 'URL' && typeof b.url === 'string') {
         const trimmedUrl = b.url.trim();
@@ -423,41 +411,6 @@ export function normalizeTemplatePayload(
           trimmedUrl && !/^https?:\/\//i.test(trimmedUrl)
             ? `https://${trimmedUrl}`
             : trimmedUrl;
-
-        // Meta blocks direct wa.me / whatsapp.com links in URL buttons (subcode 2388081).
-        // Rewrite them to our public redirect endpoint (/r/wa/<phone>).
-        try {
-          const parsedUrl = new URL(withScheme);
-          const host = parsedUrl.hostname.toLowerCase();
-          if (host === 'wa.me' || host === 'www.wa.me') {
-            const digits = parsedUrl.pathname.replace(/\D/g, '');
-            if (digits) {
-              const textParam = parsedUrl.searchParams.get('text');
-              const redirectUrl = `${safeOrigin}/r/wa/${digits}${
-                textParam ? `?text=${encodeURIComponent(textParam)}` : ''
-              }`;
-              return { ...b, url: redirectUrl };
-            }
-          } else if (
-            host === 'api.whatsapp.com' ||
-            host === 'whatsapp.com' ||
-            host === 'www.whatsapp.com'
-          ) {
-            const digits = (
-              parsedUrl.searchParams.get('phone') || parsedUrl.pathname
-            ).replace(/\D/g, '');
-            if (digits) {
-              const textParam = parsedUrl.searchParams.get('text');
-              const redirectUrl = `${safeOrigin}/r/wa/${digits}${
-                textParam ? `?text=${encodeURIComponent(textParam)}` : ''
-              }`;
-              return { ...b, url: redirectUrl };
-            }
-          }
-        } catch {
-          // Keep withScheme so validateButtons reports invalid URL if malformed
-        }
-
         return { ...b, url: withScheme };
       }
       return b;
@@ -469,57 +422,6 @@ export function normalizeTemplatePayload(
   }
 
   return payload;
-}
-
-/**
- * Resolves any direct `wa.me/<phone>` / `whatsapp.com` / `/r/wa/<phone>` URL buttons
- * into a 100% public 301 short-redirect (`https://tinyurl.com/...` -> `https://wa.me/<phone>`)
- * so Meta accepts the URL button (avoiding subcode 2388081) AND clicking the button on
- * any mobile device opens the target WhatsApp chat directly without hitting Vercel SSO.
- */
-export async function resolveWhatsAppUrlButtonsForMeta(
-  payload: TemplatePayload,
-): Promise<void> {
-  if (!Array.isArray(payload.buttons) || payload.buttons.length === 0) return;
-
-  payload.buttons = await Promise.all(
-    payload.buttons.map(async (b) => {
-      if (b.type !== 'URL' || typeof b.url !== 'string') return b;
-      const raw = b.url.trim();
-      let targetWaUrl: string | null = null;
-
-      // Match /r/wa/<digits> or wa.me/<digits> or api.whatsapp.com/send?phone=<digits>
-      const rWaMatch = raw.match(/\/r\/wa\/(\d+)(?:\?text=([^&]+))?/i);
-      const waMeMatch = raw.match(/wa\.me\/(\d+)(?:\?text=([^&]+))?/i);
-      const apiWaMatch = raw.match(/whatsapp\.com\/send\?[^#]*phone=(\d+)/i);
-
-      if (rWaMatch?.[1]) {
-        targetWaUrl = `https://wa.me/${rWaMatch[1]}${rWaMatch[2] ? `?text=${rWaMatch[2]}` : ''}`;
-      } else if (waMeMatch?.[1]) {
-        targetWaUrl = `https://wa.me/${waMeMatch[1]}${waMeMatch[2] ? `?text=${waMeMatch[2]}` : ''}`;
-      } else if (apiWaMatch?.[1]) {
-        targetWaUrl = `https://wa.me/${apiWaMatch[1]}`;
-      }
-
-      if (!targetWaUrl) return b;
-
-      try {
-        const res = await fetch(
-          `https://tinyurl.com/api-create.php?url=${encodeURIComponent(targetWaUrl)}`,
-          { signal: AbortSignal.timeout(5000) },
-        );
-        if (res.ok) {
-          const shortUrl = (await res.text()).trim();
-          if (/^https:\/\/tinyurl\.com\//i.test(shortUrl)) {
-            return { ...b, url: shortUrl };
-          }
-        }
-      } catch {
-        // Fallback to existing normalized URL if TinyURL is unreachable
-      }
-      return b;
-    }),
-  );
 }
 
 /**

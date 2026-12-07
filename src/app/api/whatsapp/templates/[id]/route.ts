@@ -7,7 +7,6 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import {
   normalizeTemplatePayload,
-  resolveWhatsAppUrlButtonsForMeta,
   validateTemplatePayload,
   type TemplatePayload,
 } from '@/lib/whatsapp/template-validators'
@@ -131,8 +130,7 @@ export async function PATCH(
     }
 
     try {
-      normalizeTemplatePayload(payload, new URL(request.url).origin)
-      await resolveWhatsAppUrlButtonsForMeta(payload)
+      normalizeTemplatePayload(payload)
       validateTemplatePayload(payload)
     } catch (e) {
       return NextResponse.json(
