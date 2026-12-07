@@ -335,8 +335,9 @@ function inferSampleForPlaceholder(rawToken: string, index1Based: number): strin
 export function normalizeTemplatePayload(
   payload: TemplatePayload,
 ): TemplatePayload {
-  // 1. Convert named variables in body_text (e.g. {{NOME}} -> {{1}})
-  if (typeof payload.body_text === 'string' && payload.body_text.includes('{{')) {
+  // 1. Convert named variables in body_text (e.g. {{NOME}}, {{CPF}}, or stray single-brace {nome})
+  //    to sequential {{1}}, {{2}} so Meta never rejects with INVALID_FORMAT.
+  if (typeof payload.body_text === 'string' && payload.body_text.includes('{')) {
     const existingNumeric = extractVariableIndices(payload.body_text);
     let nextIdx = existingNumeric.length > 0 ? Math.max(...existingNumeric) + 1 : 1;
     const namedMap = new Map<string, number>();
@@ -360,6 +361,28 @@ export function normalizeTemplatePayload(
       }
       return `{{${assigned}}}`;
     });
+
+    // Also catch stray single-brace placeholders like `{nome}` (outside `{{...}}`)
+    // that Meta immediately rejects with INVALID_FORMAT.
+    payload.body_text = payload.body_text.replace(
+      /(?<!\{)\{\s*([a-zA-ZÀ-ÿ_][a-zA-ZÀ-ÿ0-9_\s-]{0,30})\s*\}(?!\})/g,
+      (_full, inner: string) => {
+        const token = String(inner || '').trim();
+        const key = token.toLowerCase();
+        // If `{{1}}` is already used (e.g. "Olá, {{1}}!") and user wrote `{nome}` later,
+        // reuse `{{1}}` so the same recipient name fills both spots.
+        if (/^(nome|name|cliente|primeiro_nome)$/.test(key) && existingNumeric.includes(1)) {
+          return '{{1}}';
+        }
+        let assigned = namedMap.get(key);
+        if (!assigned) {
+          assigned = nextIdx++;
+          namedMap.set(key, assigned);
+          inferredByIndex.set(assigned, inferSampleForPlaceholder(token, assigned));
+        }
+        return `{{${assigned}}}`;
+      },
+    );
 
     const finalIndices = extractVariableIndices(payload.body_text);
     if (finalIndices.length > 0) {
@@ -422,6 +445,123 @@ export function normalizeTemplatePayload(
   }
 
   return payload;
+}
+
+/**
+ * Extracts target phone digits + optional prefilled message from a direct
+ * WhatsApp link (`wa.me/...`, `api.whatsapp.com/send?...`, `whatsapp.com/...`).
+ * Returns `null` for any other URL so non-WhatsApp URLs are NEVER altered.
+ */
+export function parseDirectWhatsAppUrl(
+  rawUrl: string,
+): { phone: string; text: string | null } | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const withScheme = !/^https?:\/\//i.test(trimmed) ? `https://${trimmed}` : trimmed;
+  try {
+    const parsed = new URL(withScheme);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'wa.me' || host === 'www.wa.me') {
+      const phone = parsed.pathname.replace(/\D/g, '');
+      if (!phone) return null;
+      return { phone, text: parsed.searchParams.get('text') };
+    }
+    if (
+      host === 'api.whatsapp.com' ||
+      host === 'whatsapp.com' ||
+      host === 'www.whatsapp.com'
+    ) {
+      const phone = (parsed.searchParams.get('phone') || parsed.pathname).replace(/\D/g, '');
+      if (!phone) return null;
+      return { phone, text: parsed.searchParams.get('text') };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Resolves ONLY direct WhatsApp links (`wa.me`, `api.whatsapp.com`, `whatsapp.com`)
+ * inside URL buttons — because Meta unconditionally rejects direct WhatsApp URLs in
+ * template buttons (error_subcode 2388081: "Os botões não podem conter links diretos
+ * para o WhatsApp"). All other URLs are preserved 100% untouched.
+ *
+ * Strategy:
+ * 1. Prefer our own CRM domain redirect (`https://<crm-domain>/r/wa/<phone>?text=...`)
+ *    and live-probe it to confirm it publicly returns 301/302 -> `https://wa.me/...`
+ *    (no Vercel SSO, no 404, no external shortener needed).
+ * 2. Only if the CRM domain itself is not publicly reachable (e.g. localhost or
+ *    Vercel Deployment Protection returning 401/403), fall back to a public 301
+ *    redirect via TinyURL so submission still succeeds and opens WhatsApp directly.
+ */
+export async function resolveWhatsAppUrlButtonsForMeta(
+  payload: TemplatePayload,
+  requestOrigin?: string,
+): Promise<void> {
+  if (!Array.isArray(payload.buttons) || payload.buttons.length === 0) return;
+
+  const candidateOrigins = [
+    requestOrigin,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : undefined,
+    process.env.NEXT_PUBLIC_SITE_URL,
+  ]
+    .filter((o): o is string => Boolean(o && o.trim()))
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter((o) => /^https:\/\/(?!localhost|127\.0\.0\.1|crm\.example\.com)/i.test(o));
+
+  const uniqueOrigins = Array.from(new Set(candidateOrigins));
+
+  payload.buttons = await Promise.all(
+    payload.buttons.map(async (b) => {
+      if (b.type !== 'URL' || typeof b.url !== 'string') return b;
+      const waTarget = parseDirectWhatsAppUrl(b.url);
+      if (!waTarget) return b; // Preserve all non-WhatsApp URLs untouched!
+
+      const query = waTarget.text ? `?text=${encodeURIComponent(waTarget.text)}` : '';
+
+      // 1. Try our own CRM domain's `/r/wa/[phone]` redirect and verify it's publicly reachable
+      for (const origin of uniqueOrigins) {
+        const ownRedirectUrl = `${origin}/r/wa/${waTarget.phone}${query}`;
+        try {
+          const probe = await fetch(ownRedirectUrl, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: AbortSignal.timeout(4000),
+          });
+          const loc = probe.headers.get('location') || '';
+          if (
+            (probe.status === 301 || probe.status === 302 || probe.status === 307 || probe.status === 308) &&
+            loc.startsWith('https://wa.me/')
+          ) {
+            return { ...b, url: ownRedirectUrl };
+          }
+        } catch {
+          // Try next origin or fallback
+        }
+      }
+
+      // 2. Fallback: public 301 redirect via TinyURL (only if own domain is not publicly reachable)
+      const targetWaUrl = `https://wa.me/${waTarget.phone}${query}`;
+      try {
+        const res = await fetch(
+          `https://tinyurl.com/api-create.php?url=${encodeURIComponent(targetWaUrl)}`,
+          { signal: AbortSignal.timeout(5000) },
+        );
+        if (res.ok) {
+          const shortUrl = (await res.text()).trim();
+          if (/^https:\/\/tinyurl\.com\//i.test(shortUrl)) {
+            return { ...b, url: shortUrl };
+          }
+        }
+      } catch {
+        // Keep original URL if everything fails (Meta will return its descriptive error)
+      }
+      return b;
+    }),
+  );
 }
 
 /**

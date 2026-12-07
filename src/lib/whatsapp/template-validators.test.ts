@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   extractVariableIndices,
+  parseDirectWhatsAppUrl,
   TEMPLATE_LIMITS,
   validateBody,
   validateButtons,
@@ -274,7 +275,7 @@ describe('validateTemplatePayload — integration', () => {
       }),
     ).toThrow(/exactly 1 sample/);
   });
-  it('preserves exact URL buttons without rewriting to tinyurl or /r/wa', () => {
+  it('preserves exact URL buttons in sync normalization without rewriting', () => {
     const payload: TemplatePayload = {
       ...baseValid,
       buttons: [
@@ -287,5 +288,21 @@ describe('validateTemplatePayload — integration', () => {
     if (btn?.type === 'URL') {
       expect(btn.url).toBe('https://wa.me/5547999999999?text=Oi');
     }
+  });
+  it('parses direct WhatsApp URLs and ignores non-WhatsApp URLs', () => {
+    expect(parseDirectWhatsAppUrl('https://wa.me/5596991430282?text=Ol%C3%A1!')).toEqual({
+      phone: '5596991430282',
+      text: 'Olá!',
+    });
+    expect(parseDirectWhatsAppUrl('https://meusite.com.br/r/wa/5596991430282')).toBeNull();
+  });
+  it('normalizes stray single-brace {nome} placeholders to avoid Meta INVALID_FORMAT', () => {
+    const payload: TemplatePayload = {
+      ...baseValid,
+      body_text: 'Olá, {{1}}! {nome}, me chame agora.',
+      sample_values: { body: ['Madson'] },
+    };
+    validateTemplatePayload(payload);
+    expect(payload.body_text).toBe('Olá, {{1}}! {{1}}, me chame agora.');
   });
 });

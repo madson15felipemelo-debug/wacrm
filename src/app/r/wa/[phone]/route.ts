@@ -26,5 +26,7 @@ export async function GET(
     target.searchParams.set('text', text)
   }
 
-  return NextResponse.redirect(target.toString(), 302)
+  const res = NextResponse.redirect(target.toString(), 302)
+  res.headers.set('Cache-Control', 'no-store, max-age=0')
+  return res
 }

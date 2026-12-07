@@ -1048,6 +1048,13 @@ export function TemplateManager() {
                             }
                             className="bg-muted border-border text-foreground placeholder:text-muted-foreground h-8 text-xs"
                           />
+                          {/(?:^|\/\/)(?:www\.)?(?:wa\.me|api\.whatsapp\.com|whatsapp\.com)/i.test(
+                            btn.url.trim(),
+                          ) && (
+                            <p className="text-[11px] leading-snug text-muted-foreground">
+                              A Meta bloqueia <code className="text-foreground">wa.me</code> direto no botão. Ao salvar, o CRM usa automaticamente seu redirecionamento próprio (<code className="text-foreground">/r/wa/...</code>) que abre esse WhatsApp direto em 1 toque.
+                            </p>
+                          )}
                           {extractVariableIndices(btn.url).length > 0 && (
                             <Input
                               placeholder={t('urlSamplePlaceholder')}

@@ -5,6 +5,7 @@ import { decrypt } from '@/lib/whatsapp/encryption'
 import { submitMessageTemplate } from '@/lib/whatsapp/meta-api'
 import {
   normalizeTemplatePayload,
+  resolveWhatsAppUrlButtonsForMeta,
   validateTemplatePayload,
   type TemplatePayload,
 } from '@/lib/whatsapp/template-validators'
@@ -131,7 +132,13 @@ export async function POST(request: Request) {
     }
 
     try {
+      const fwdHost = request.headers.get('x-forwarded-host')
+      const fwdProto = request.headers.get('x-forwarded-proto') || 'https'
+      const requestOrigin = fwdHost
+        ? `${fwdProto}://${fwdHost}`
+        : new URL(request.url).origin
       normalizeTemplatePayload(payload)
+      await resolveWhatsAppUrlButtonsForMeta(payload, requestOrigin)
       validateTemplatePayload(payload)
     } catch (e) {
       return NextResponse.json(
