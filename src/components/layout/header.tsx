@@ -53,9 +53,8 @@ import { useTranslations } from "next-intl";
  * LUMA top bar.
  *
  * Frosted 60px strip between the workspace and the shell's top edge:
- * brand wordmark, the current section as a shimmering eyebrow and a
- * live status pulse on the left; mode toggle and account menu on the
- * right.
+ * brand wordmark and the current section eyebrow centered on the left;
+ * mode toggle and account menu on the right.
  */
 export function Header({ onOpenSidebar }: HeaderProps) {
   const t = useTranslations("Header");
@@ -81,32 +80,27 @@ export function Header({ onOpenSidebar }: HeaderProps) {
           <Menu className="h-5 w-5" />
         </button>
 
-        <div className="flex min-w-0 flex-col justify-center">
-          <h1 className="flex items-center gap-2 truncate text-[17px] leading-none font-extrabold tracking-tight">
-            <span className="hidden text-[13px] font-semibold text-muted-foreground sm:inline">
-              {t("welcomeTo")}
-            </span>
-            {/* Not `priority`: the wordmark is decorative chrome, and
-                preloading it competes with the actual page payload. */}
-            <Image
-              src="/brand/luma-wordmark.png"
-              alt="LM Core"
-              width={480}
-              height={97}
-              className="hidden h-[17px] w-auto object-contain sm:block"
-            />
-            <span aria-hidden className="hidden font-light text-border sm:inline">
-              |
-            </span>
-            <span className="luma-shimmer truncate text-[12px] font-semibold tracking-[0.15em] uppercase">
-              {t(titleKey as string)}
-            </span>
-          </h1>
-          <p className="mt-1.5 hidden items-center gap-1.5 text-[10px] leading-none text-muted-foreground sm:flex">
-            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-success" />
-            {t("live")}
-          </p>
-        </div>
+        <h1 className="flex min-w-0 items-center gap-2.5 text-[17px] leading-none font-extrabold tracking-tight">
+          <span className="hidden shrink-0 text-[13px] leading-none font-semibold text-muted-foreground sm:inline-flex sm:items-center">
+            {t("welcomeTo")}
+          </span>
+          {/* Not `priority`: the wordmark is decorative chrome, and
+              preloading it competes with the actual page payload. */}
+          <Image
+            src="/brand/luma-wordmark.png"
+            alt="LM Core"
+            width={480}
+            height={97}
+            className="hidden h-[17px] w-auto shrink-0 object-contain sm:block"
+          />
+          <span
+            aria-hidden
+            className="hidden h-4 w-px shrink-0 bg-border sm:inline-block"
+          />
+          <span className="luma-shimmer truncate text-[12px] leading-none font-semibold tracking-[0.15em] uppercase">
+            {t(titleKey as string)}
+          </span>
+        </h1>
       </div>
 
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
