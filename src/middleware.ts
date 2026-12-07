@@ -2,6 +2,22 @@ import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
 export async function middleware(request: NextRequest) {
+  // Serve clean institutional metadata if WhatsApp/Meta link-preview crawlers
+  // probe the root domain or /login, so end customers never see "CRM WhatsApp".
+  const ua = request.headers.get('user-agent') || ''
+  if (
+    /WhatsApp|facebookexternalhit|Facebot/i.test(ua) &&
+    (request.nextUrl.pathname === '/' || request.nextUrl.pathname === '/login')
+  ) {
+    return new NextResponse(
+      `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8" /><title>Atendimento Oficial</title><meta property="og:title" content="Atendimento Oficial" /><meta property="og:description" content="Canal oficial de atendimento via WhatsApp." /></head><body>Atendimento Oficial</body></html>`,
+      {
+        status: 200,
+        headers: { 'Content-Type': 'text/html; charset=utf-8' },
+      },
+    )
+  }
+
   // API routes handle their own authentication (`supabase.auth.getUser()` /
   // `requireRole()`). Skipping them in middleware avoids running duplicate
   // parallel `getUser()` calls that race to rotate the refresh token when

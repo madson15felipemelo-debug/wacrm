@@ -9,10 +9,36 @@ import { NextResponse } from 'next/server'
  * Routing the URL button through `/r/wa/<phone>` on our own domain satisfies Meta's
  * template validator while still opening `https://wa.me/<phone>` in 1 tap.
  */
+const LINK_PREVIEW_BOT_RE = /WhatsApp|facebookexternalhit|Facebot/i
+
+const PREVIEW_HTML = `<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <title>Atendimento Oficial</title>
+  <meta name="description" content="Canal oficial de atendimento via WhatsApp." />
+  <meta property="og:title" content="Atendimento Oficial" />
+  <meta property="og:description" content="Canal oficial de atendimento via WhatsApp." />
+  <meta property="og:type" content="website" />
+</head>
+<body>Atendimento Oficial</body>
+</html>`
+
 export async function GET(
   request: Request,
   context: { params: Promise<{ phone: string }> },
 ) {
+  const ua = request.headers.get('user-agent') || ''
+  if (LINK_PREVIEW_BOT_RE.test(ua)) {
+    return new NextResponse(PREVIEW_HTML, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      },
+    })
+  }
+
   const { phone } = await context.params
   const cleanPhone = String(phone || '').replace(/\D/g, '')
   if (!cleanPhone) {

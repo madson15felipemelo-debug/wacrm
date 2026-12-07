@@ -22,11 +22,10 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: {
-    default: "LM Core — CRM WhatsApp",
+    default: "Atendimento Oficial",
     template: "%s — LM Core",
   },
-  description:
-    "CRM para WhatsApp da LUMA: caixa de entrada compartilhada, contatos, funis de venda, disparos e automações.",
+  description: "Canal oficial de atendimento.",
   robots: {
     index: false,
     follow: false,
