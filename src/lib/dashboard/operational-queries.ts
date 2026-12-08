@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { daysAgoStart } from './date-utils';
+import { daysAgoStart, endOfLocalDay } from './date-utils';
 import { derivePresence } from '@/lib/presence';
 
 export interface OperationalKPIs {
@@ -312,11 +312,23 @@ function getInitials(name: string): string {
   );
 }
 
+export interface OperationalDateWindow {
+  startIso: string;
+  endIso: string;
+}
+
 export async function loadOperationalDashboardData(
   db: SupabaseClient,
-  rangeDays: number = 30
+  rangeOrWindow: number | OperationalDateWindow = 1
 ): Promise<OperationalDashboardData> {
-  const startDate = daysAgoStart(rangeDays - 1).toISOString();
+  const startDate =
+    typeof rangeOrWindow === 'number'
+      ? daysAgoStart(Math.max(0, rangeOrWindow - 1)).toISOString()
+      : rangeOrWindow.startIso;
+  const endDate =
+    typeof rangeOrWindow === 'number'
+      ? endOfLocalDay(new Date()).toISOString()
+      : rangeOrWindow.endIso;
   const nowMs = Date.now();
 
   // 1. Fetch conversations, campaigns, operators, presence, broadcasts, reminders, deals, and audit logs in parallel
@@ -339,21 +351,25 @@ export async function loadOperationalDashboardData(
         'id, status, assigned_agent_id, campaign_id, contact_id, last_message_text, last_message_at, created_at, updated_at, contact:contacts(id, name, phone)'
       )
       .gte('updated_at', startDate)
+      .lte('updated_at', endDate)
       .order('last_message_at', { ascending: false }),
     db
       .from('messages')
       .select('conversation_id, sender_type, content_text, created_at')
       .gte('created_at', startDate)
+      .lte('created_at', endDate)
       .order('created_at', { ascending: true }),
     db
       .from('deals')
       .select('id, user_id, contact_id, conversation_id, status, created_at')
       .eq('status', 'won')
-      .gte('created_at', startDate),
+      .gte('created_at', startDate)
+      .lte('created_at', endDate),
     db
       .from('distribution_audit_logs')
       .select('id, conversation_id, contact_id, status, cpf, campaign_id, campaign_name, assigned_agent_id, execution_time_ms, created_at')
-      .gte('created_at', startDate),
+      .gte('created_at', startDate)
+      .lte('created_at', endDate),
     db.from('profiles').select('user_id, full_name, avatar_url, account_role'),
     db.from('distribution_campaigns').select('id, name, code, client_name, max_concurrent_chats, is_active'),
     db.from('campaign_operators').select('campaign_id, user_id, is_substitute, max_capacity'),
@@ -364,6 +380,7 @@ export async function loadOperationalDashboardData(
         'id, name, template_name, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at'
       )
       .gte('created_at', startDate)
+      .lte('created_at', endDate)
       .order('created_at', { ascending: false })
       .limit(50),
     db

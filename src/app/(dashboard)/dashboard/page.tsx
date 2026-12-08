@@ -37,7 +37,14 @@ import {
   loadOperationalDashboardData,
   formatSeconds,
   type OperationalDashboardData,
+  type OperationalDateWindow,
 } from '@/lib/dashboard/operational-queries'
+import {
+  endOfLocalDay,
+  localDayKey,
+  parseLocalYmd,
+  startOfLocalDay,
+} from '@/lib/dashboard/date-utils'
 import type {
   ActivityItem,
   ConversationsSeriesPoint,
@@ -94,13 +101,18 @@ export default function DashboardPage() {
   // Operational Sub-tabs: 'overview' | 'attendances' | 'live' | 'mailings' | 'scheduled'
   const [operationalSubTab, setOperationalSubTab] = useState<'overview' | 'attendances' | 'live' | 'mailings' | 'scheduled'>('overview')
 
-  // Global Filters State
-  const [filters, setFilters] = useState<FilterState>({
-    datePreset: '30d',
-    dateLabel: 'Últimos 30 dias',
-    campaign: 'all',
-    flow: 'all',
-    channelType: 'all',
+  // Global Filters State — always starts on today (current day) across the whole dashboard
+  const [filters, setFilters] = useState<FilterState>(() => {
+    const todayYmd = localDayKey(new Date())
+    return {
+      datePreset: 'today',
+      dateLabel: 'Hoje',
+      startDate: todayYmd,
+      endDate: todayYmd,
+      campaign: 'all',
+      flow: 'all',
+      channelType: 'all',
+    }
   })
   const [isRefreshing, setIsRefreshing] = useState(false)
   const [lastUpdated, setLastUpdated] = useState('agora')
@@ -113,7 +125,7 @@ export default function DashboardPage() {
   const [metrics, setMetrics] = useState<MetricsBundle | null>(null)
   const [metricsLoading, setMetricsLoading] = useState(true)
 
-  const [range, setRange] = useState<RangeDays>(30)
+  const [range, setRange] = useState<RangeDays>(7)
   const [series, setSeries] = useState<Record<RangeDays, ConversationsSeriesPoint[] | null>>({
     7: null,
     30: null,
@@ -130,11 +142,20 @@ export default function DashboardPage() {
   const [activity, setActivity] = useState<ActivityItem[] | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
 
-  const loadAll = useCallback((rangeDays: number = 30) => {
+  const buildDateWindow = useCallback((f: Pick<FilterState, 'startDate' | 'endDate'>): OperationalDateWindow => {
+    const start = f.startDate ? parseLocalYmd(f.startDate) : startOfLocalDay(new Date())
+    const end = f.endDate ? endOfLocalDay(parseLocalYmd(f.endDate)) : endOfLocalDay(start)
+    return {
+      startIso: start.toISOString(),
+      endIso: end.toISOString(),
+    }
+  }, [])
+
+  const loadAll = useCallback((window: OperationalDateWindow) => {
     const db = createClient()
 
     // 1. Operational data for debt collection & distribution
-    void loadOperationalDashboardData(db, rangeDays)
+    void loadOperationalDashboardData(db, window)
       .then((data) => {
         setOperationalData(data)
         const now = new Date()
@@ -152,8 +173,8 @@ export default function DashboardPage() {
       .catch((err) => console.error('[dashboard] metrics failed:', err))
       .finally(() => setMetricsLoading(false))
 
-    void loadConversationsSeries(db, 30)
-      .then((s) => setSeries((prev) => ({ ...prev, 30: s })))
+    void loadConversationsSeries(db, 7)
+      .then((s) => setSeries((prev) => ({ ...prev, 7: s })))
       .catch((err) => console.error('[dashboard] series failed:', err))
       .finally(() => setSeriesLoading(false))
 
@@ -174,20 +195,25 @@ export default function DashboardPage() {
   }, [])
 
   useEffect(() => {
-    loadAll(30)
-  }, [loadAll])
+    const todayYmd = localDayKey(new Date())
+    loadAll(buildDateWindow({ startDate: todayYmd, endDate: todayYmd }))
+  }, [loadAll, buildDateWindow])
 
   const handleRefresh = useCallback(() => {
     setIsRefreshing(true)
-    const days = filters.datePreset === 'today' ? 1 : filters.datePreset === 'yesterday' ? 2 : filters.datePreset === '7d' ? 7 : filters.datePreset === '15d' ? 15 : 30
-    loadAll(days)
-  }, [filters.datePreset, loadAll])
+    loadAll(buildDateWindow(filters))
+  }, [filters, loadAll, buildDateWindow])
 
   const handleFilterChange = (newFilters: FilterState) => {
+    const dateChanged =
+      newFilters.startDate !== filters.startDate ||
+      newFilters.endDate !== filters.endDate ||
+      newFilters.datePreset !== filters.datePreset
     setFilters(newFilters)
-    const days = newFilters.datePreset === 'today' ? 1 : newFilters.datePreset === 'yesterday' ? 2 : newFilters.datePreset === '7d' ? 7 : newFilters.datePreset === '15d' ? 15 : 30
-    setOperationalLoading(true)
-    loadAll(days)
+    if (dateChanged) {
+      setOperationalLoading(true)
+      loadAll(buildDateWindow(newFilters))
+    }
   }
 
   const handleRangeChange = useCallback(
@@ -441,19 +467,13 @@ export default function DashboardPage() {
                       title="Taxa de Resposta (Inbound)"
                       value={`${operationalData.kpis.responseRate.toFixed(1)}%`}
                       icon={MessageSquare}
-                      delta={{
-                        sign: operationalData.kpis.responseRateDelta,
-                        label: `+${operationalData.kpis.responseRateDelta}% vs mês anterior`,
-                      }}
+                      subtitle={`Período: ${filters.dateLabel}`}
                     />
                     <MetricCard
                       title="Taxa de Acordo s/ Respostas"
                       value={`${operationalData.kpis.agreementRateOnResponses.toFixed(1)}%`}
                       icon={CheckCircle2}
-                      delta={{
-                        sign: operationalData.kpis.agreementRateDelta,
-                        label: `+${operationalData.kpis.agreementRateDelta}% vs mês anterior`,
-                      }}
+                      subtitle={`Período: ${filters.dateLabel}`}
                     />
                     <MetricCard
                       title="Conversas Ativas & Fila"
@@ -681,10 +701,7 @@ export default function DashboardPage() {
                       title="Taxa de Fechamento s/ Leads"
                       value={`${operationalData.kpis.agreementRateOnResponses.toFixed(1)}%`}
                       icon={TrendingUp}
-                      delta={{
-                        sign: operationalData.kpis.agreementRateDelta,
-                        label: `Taxa de resposta inbound: ${operationalData.kpis.responseRate.toFixed(1)}%`,
-                      }}
+                      subtitle={`Taxa de resposta inbound: ${operationalData.kpis.responseRate.toFixed(1)}%`}
                     />
                     <MetricCard
                       title="Tempo Médio Atendimento (TMA)"

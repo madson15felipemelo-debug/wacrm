@@ -9,6 +9,22 @@ export function startOfLocalDay(d: Date = new Date()): Date {
   return out
 }
 
+export function endOfLocalDay(d: Date = new Date()): Date {
+  const out = new Date(d)
+  out.setHours(23, 59, 59, 999)
+  return out
+}
+
+/**
+ * Parses a `YYYY-MM-DD` string as local midnight (never UTC midnight, which
+ * shifts by -1 day in negative-offset timezones like America/Sao_Paulo).
+ */
+export function parseLocalYmd(ymd: string): Date {
+  const [y, m, d] = ymd.split('-').map(Number)
+  if (!y || !m || !d) return startOfLocalDay()
+  return new Date(y, m - 1, d, 0, 0, 0, 0)
+}
+
 export function daysAgoStart(days: number): Date {
   const out = startOfLocalDay()
   out.setDate(out.getDate() - days)

@@ -15,6 +15,7 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { parseLocalYmd } from "@/lib/dashboard/date-utils";
 import { MiniCalendarPicker } from "./mini-calendar-picker";
 
 export interface FilterState {
@@ -63,8 +64,8 @@ export function DashboardFiltersBar({
           </PopoverTrigger>
           <PopoverContent className="w-auto p-3 shadow-xl border border-border bg-card" align="start">
             <MiniCalendarPicker
-              initialStart={filters.startDate ? new Date(filters.startDate) : null}
-              initialEnd={filters.endDate ? new Date(filters.endDate) : null}
+              initialStart={filters.startDate ? parseLocalYmd(filters.startDate) : null}
+              initialEnd={filters.endDate ? parseLocalYmd(filters.endDate) : null}
               onApply={(start, end, label) => {
                 onFilterChange({
                   ...filters,
