@@ -65,7 +65,30 @@
     "live": "Live data",
     "distribution": "Distribution Hub",
     "flows": "Flows",
-    "agents": "AI Agents"
+    "agents": "AI Agents",
+    "subtitles": {
+      "dashboard": "Operations overview",
+      "reports": "Analytics and exports",
+      "inbox": "Customer conversations",
+      "notifications": "Alerts and updates",
+      "contacts": "Customer directory",
+      "pipelines": "Deals and sales tracking",
+      "broadcasts": "Campaigns and bulk sends",
+      "distribution": "Queues and routing rules",
+      "automations": "Automated triggers and rules",
+      "flows": "Conversational journeys",
+      "agents": "AI assistants and automation",
+      "settings": "WhatsApp, templates and team"
+    },
+    "subpages": {
+      "newBroadcast": "New broadcast",
+      "broadcastDetail": "Broadcast details",
+      "newAutomation": "New automation",
+      "editAutomation": "Edit automation",
+      "automationLogs": "Execution logs",
+      "flowEditor": "Flow editor",
+      "flowRuns": "Flow runs"
+    }
   },
   "ModeToggle": {
     "switchMode": "Switch to {mode} mode"

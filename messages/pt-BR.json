@@ -65,7 +65,30 @@
     "live": "Dados ao vivo",
     "distribution": "Central de Distribuição",
     "flows": "Fluxos",
-    "agents": "Agentes de IA"
+    "agents": "Agentes de IA",
+    "subtitles": {
+      "dashboard": "Visão geral da operação",
+      "reports": "Indicadores e exportações",
+      "inbox": "Atendimento ao cliente",
+      "notifications": "Alertas e atualizações",
+      "contacts": "Base e gestão de clientes",
+      "pipelines": "Negócios e acompanhamento comercial",
+      "broadcasts": "Campanhas e envios em massa",
+      "distribution": "Filas e roteamento de atendimentos",
+      "automations": "Regras e gatilhos automáticos",
+      "flows": "Jornadas conversacionais",
+      "agents": "Assistentes e automação com IA",
+      "settings": "WhatsApp, modelos e equipe"
+    },
+    "subpages": {
+      "newBroadcast": "Novo disparo",
+      "broadcastDetail": "Detalhes do disparo",
+      "newAutomation": "Nova automação",
+      "editAutomation": "Editar automação",
+      "automationLogs": "Histórico de execução",
+      "flowEditor": "Editor de fluxo",
+      "flowRuns": "Execuções do fluxo"
+    }
   },
   "ModeToggle": {
     "switchMode": "Mudar para o modo {mode}"

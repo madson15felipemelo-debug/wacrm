@@ -1,10 +1,28 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { useAuth } from "@/hooks/use-auth";
-import { LogOut, Menu, Settings as SettingsIcon, User } from "lucide-react";
+import {
+  Bell,
+  Bot,
+  ChevronRight,
+  FileSpreadsheet,
+  GitBranch,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Radio,
+  Settings as SettingsIcon,
+  User,
+  Users,
+  UsersRound,
+  Workflow,
+  Zap,
+  type LucideIcon,
+} from "lucide-react";
 import {
   Avatar,
   AvatarFallback,
@@ -19,26 +37,54 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ModeToggle } from "@/components/layout/mode-toggle";
 
-const pageTitles: Record<string, string> = {
-  "/dashboard": "dashboard",
-  "/inbox": "inbox",
-  "/notifications": "notifications",
-  "/contacts": "contacts",
-  "/pipelines": "pipelines",
-  "/broadcasts": "broadcasts",
-  "/automations": "automations",
-  "/flows": "flows",
-  "/agents": "agents",
-  "/reports": "reports",
-  "/settings": "settings",
-};
+interface SectionConfig {
+  href: string;
+  key: string;
+  icon: LucideIcon;
+}
 
-function getPageTitleKey(pathname: string): string {
-  if (pageTitles[pathname]) return pageTitles[pathname];
-  const match = Object.entries(pageTitles).find(([path]) =>
-    pathname.startsWith(path),
-  );
-  return match ? match[1] : "dashboard";
+const SECTIONS: SectionConfig[] = [
+  { href: "/dashboard", key: "dashboard", icon: LayoutDashboard },
+  { href: "/inbox", key: "inbox", icon: MessageSquare },
+  { href: "/notifications", key: "notifications", icon: Bell },
+  { href: "/contacts", key: "contacts", icon: Users },
+  { href: "/pipelines", key: "pipelines", icon: GitBranch },
+  { href: "/broadcasts", key: "broadcasts", icon: Radio },
+  { href: "/distribution", key: "distribution", icon: UsersRound },
+  { href: "/automations", key: "automations", icon: Zap },
+  { href: "/flows", key: "flows", icon: Workflow },
+  { href: "/agents", key: "agents", icon: Bot },
+  { href: "/reports", key: "reports", icon: FileSpreadsheet },
+  { href: "/settings", key: "settings", icon: SettingsIcon },
+];
+
+function resolveHeaderRoute(pathname: string): {
+  section: SectionConfig;
+  subpageKey: string | null;
+} {
+  const section =
+    SECTIONS.find((s) => pathname === s.href) ??
+    SECTIONS.find((s) => pathname.startsWith(`${s.href}/`)) ??
+    SECTIONS[0];
+
+  let subpageKey: string | null = null;
+  if (pathname === "/broadcasts/new") {
+    subpageKey = "newBroadcast";
+  } else if (/^\/broadcasts\/[^/]+/.test(pathname)) {
+    subpageKey = "broadcastDetail";
+  } else if (pathname === "/automations/new") {
+    subpageKey = "newAutomation";
+  } else if (/^\/automations\/[^/]+\/edit/.test(pathname)) {
+    subpageKey = "editAutomation";
+  } else if (/^\/automations\/[^/]+\/logs/.test(pathname)) {
+    subpageKey = "automationLogs";
+  } else if (/^\/flows\/[^/]+\/runs/.test(pathname)) {
+    subpageKey = "flowRuns";
+  } else if (/^\/flows\/[^/]+/.test(pathname)) {
+    subpageKey = "flowEditor";
+  }
+
+  return { section, subpageKey };
 }
 
 interface HeaderProps {
@@ -47,20 +93,20 @@ interface HeaderProps {
   onOpenSidebar?: () => void;
 }
 
-import { useTranslations } from "next-intl";
-
 /**
  * LUMA top bar.
  *
  * Frosted 60px strip between the workspace and the shell's top edge:
- * brand wordmark and the current section eyebrow centered on the left;
- * mode toggle and account menu on the right.
+ * contextual section icon, clean title/subtitle or clickable breadcrumb
+ * on the left (brand lives exclusively in the sidebar); mode toggle and
+ * account menu on the right.
  */
 export function Header({ onOpenSidebar }: HeaderProps) {
   const t = useTranslations("Header");
   const pathname = usePathname();
   const { profile, isOwner, signOut } = useAuth();
-  const titleKey = getPageTitleKey(pathname);
+  const { section, subpageKey } = resolveHeaderRoute(pathname);
+  const SectionIcon = section.icon;
 
   const initial =
     profile?.full_name?.charAt(0)?.toUpperCase() ??
@@ -69,7 +115,7 @@ export function Header({ onOpenSidebar }: HeaderProps) {
 
   return (
     <header className="luma-header relative z-20 flex h-[60px] shrink-0 items-center justify-between gap-3 border-b border-border px-4 lg:px-6">
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2.5">
         {/* Hamburger — mobile only. 44×44 hit target per Apple HIG. */}
         <button
           type="button"
@@ -80,27 +126,50 @@ export function Header({ onOpenSidebar }: HeaderProps) {
           <Menu className="h-5 w-5" />
         </button>
 
-        <h1 className="flex min-w-0 items-center gap-2.5 text-[17px] leading-none font-extrabold tracking-tight">
-          <span className="hidden shrink-0 text-[13px] leading-none font-semibold text-muted-foreground sm:inline-flex sm:items-center">
-            {t("welcomeTo")}
-          </span>
-          {/* Not `priority`: the wordmark is decorative chrome, and
-              preloading it competes with the actual page payload. */}
-          <Image
-            src="/brand/luma-wordmark.png"
-            alt="LM Core"
-            width={480}
-            height={97}
-            className="hidden h-[17px] w-auto shrink-0 object-contain sm:block"
-          />
-          <span
-            aria-hidden
-            className="hidden h-4 w-px shrink-0 bg-border sm:inline-block"
-          />
-          <span className="luma-shimmer truncate text-[12px] leading-none font-semibold tracking-[0.15em] uppercase">
-            {t(titleKey as string)}
-          </span>
-        </h1>
+        {/* Contextual section icon pill */}
+        <span
+          aria-hidden
+          className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15 sm:inline-flex"
+        >
+          <SectionIcon className="h-3.5 w-3.5" />
+        </span>
+
+        {/* Contextual title + subtitle or clickable breadcrumb on subpages */}
+        <nav
+          aria-label="Breadcrumb"
+          className="flex min-w-0 items-center gap-2.5"
+        >
+          {subpageKey ? (
+            <>
+              <Link
+                href={section.href}
+                className="shrink-0 text-[13.5px] leading-none font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                {t(section.key as string)}
+              </Link>
+              <ChevronRight
+                aria-hidden
+                className="h-3.5 w-3.5 shrink-0 text-muted-foreground/50"
+              />
+              <h1 className="truncate text-[14.5px] leading-none font-semibold tracking-tight text-foreground">
+                {t(`subpages.${subpageKey}` as string)}
+              </h1>
+            </>
+          ) : (
+            <>
+              <h1 className="shrink-0 text-[15px] leading-none font-semibold tracking-tight text-foreground">
+                {t(section.key as string)}
+              </h1>
+              <span
+                aria-hidden
+                className="hidden h-3.5 w-px shrink-0 bg-border md:inline-block"
+              />
+              <span className="hidden truncate text-[12.5px] leading-none text-muted-foreground md:inline">
+                {t(`subtitles.${section.key}` as string)}
+              </span>
+            </>
+          )}
+        </nav>
       </div>
 
       <div className="flex shrink-0 items-center gap-1 sm:gap-2">
