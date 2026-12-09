@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   normalizeCampaignName,
   isSameCampaign,
+  formatDurationCompact,
 } from "./attendances-management-tab";
 
 describe("Trava de Segurança de Transferência entre Carteiras", () => {
@@ -40,5 +41,16 @@ describe("Trava de Segurança de Transferência entre Carteiras", () => {
     expect(isSameCampaign(undefined, undefined)).toBe(false);
     expect(isSameCampaign("", "")).toBe(false);
     expect(isSameCampaign("   ", "Carteira_01")).toBe(false);
+  });
+});
+
+describe("formatDurationCompact", () => {
+  it("formata minutos, horas e dias no padrão compacto 1d 6h", () => {
+    expect(formatDurationCompact(0)).toBe("agora");
+    expect(formatDurationCompact(14)).toBe("14m");
+    expect(formatDurationCompact(60)).toBe("1h");
+    expect(formatDurationCompact(135)).toBe("2h 15m");
+    expect(formatDurationCompact(1440)).toBe("1d");
+    expect(formatDurationCompact(1812)).toBe("1d 6h");
   });
 });

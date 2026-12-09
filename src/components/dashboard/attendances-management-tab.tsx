@@ -80,6 +80,24 @@ export function isSameCampaign(a?: string | null, b?: string | null): boolean {
   return strippedA === strippedB && strippedA.length > 2;
 }
 
+/**
+ * Formata minutos de espera/duração de forma compacta e legível:
+ * < 1m → "agora" | < 60m → "45m" | < 24h → "5h 12m" | >= 24h → "1d 6h"
+ */
+export function formatDurationCompact(totalMinutes: number): string {
+  const mins = Math.max(0, Math.round(totalMinutes || 0));
+  if (mins === 0) return "agora";
+  if (mins < 60) return `${mins}m`;
+  if (mins < 1440) {
+    const h = Math.floor(mins / 60);
+    const remM = mins % 60;
+    return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+  }
+  const d = Math.floor(mins / 1440);
+  const remH = Math.floor((mins % 1440) / 60);
+  return remH > 0 ? `${d}d ${remH}h` : `${d}d`;
+}
+
 export function AttendancesManagementTab({
   attendances: initialAttendances,
   operators = [],
@@ -290,30 +308,56 @@ export function AttendancesManagementTab({
     setIsTransferOpen(false);
   };
 
-  const getSlaBadge = (status: AttendanceDetailRow["slaStatus"], minutes: number) => {
-    switch (status) {
-      case "critical":
-        return (
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-rose-500/10 px-2 py-0.5 text-rose-500 font-mono text-[11px] font-medium border border-rose-500/20">
-            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-            Crítico ({minutes}m)
-          </span>
-        );
-      case "warning":
-        return (
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-500 font-mono text-[11px] font-medium border border-amber-500/20">
-            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-            Alerta ({minutes}m)
-          </span>
-        );
-      case "good":
-        return (
-          <span className="inline-flex items-center gap-1.5 rounded-md bg-emerald-500/10 px-2 py-0.5 text-emerald-500 font-mono text-[11px] font-medium border border-emerald-500/20">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-            No prazo ({minutes}m)
-          </span>
-        );
-    }
+  const getSlaWaitCell = (
+    status: AttendanceDetailRow["slaStatus"],
+    minutes: number,
+    waitingTarget: AttendanceDetailRow["waitingTarget"],
+  ) => {
+    const duration = formatDurationCompact(minutes);
+    const waitingLabel =
+      waitingTarget === "operator"
+        ? isSales
+          ? "Aguard. Consultor"
+          : "Aguard. Operador"
+        : "Aguard. Cliente";
+
+    const pillConfig =
+      status === "critical"
+        ? {
+            label: "Crítico",
+            pillClass: "bg-rose-500/10 text-rose-600 dark:text-rose-400 border-rose-500/20",
+            dotClass: "bg-rose-500",
+          }
+        : status === "warning"
+          ? {
+              label: "Alerta",
+              pillClass: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20",
+              dotClass: "bg-amber-500",
+            }
+          : {
+              label: "No prazo",
+              pillClass: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20",
+              dotClass: "bg-emerald-500",
+            };
+
+    return (
+      <div className="flex flex-col items-start gap-1">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium",
+            pillConfig.pillClass,
+          )}
+        >
+          <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", pillConfig.dotClass)} />
+          <span>{pillConfig.label}</span>
+          <span className="opacity-45">·</span>
+          <span className="font-semibold">{duration}</span>
+        </span>
+        <span className="pl-0.5 text-[10px] text-muted-foreground">
+          {waitingLabel}
+        </span>
+      </div>
+    );
   };
 
   const getStatusPill = (status: AttendanceDetailRow["negotiationStatus"], label: string) => {
@@ -406,7 +450,9 @@ export function AttendancesManagementTab({
             <span className="text-[11px] font-medium uppercase tracking-wider">Maior Espera</span>
             <Clock className="h-4 w-4 text-muted-foreground" />
           </div>
-          <p className="mt-2 text-2xl font-semibold font-mono text-foreground">{stats.maxWaitMinutes}m</p>
+          <p className="mt-2 text-2xl font-semibold font-mono text-foreground">
+            {formatDurationCompact(stats.maxWaitMinutes)}
+          </p>
           <p className="mt-0.5 text-[11px] text-muted-foreground">Tempo máximo atual</p>
         </div>
       </div>
@@ -516,7 +562,7 @@ export function AttendancesManagementTab({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2.5 pl-6 pr-3">SLA</th>
+                  <th className="py-2.5 pl-6 pr-3">SLA / Espera</th>
                   <th className="px-3 py-2.5">
                     {isSales ? "Funil / Equipe" : "Carteira"}
                   </th>
@@ -526,7 +572,6 @@ export function AttendancesManagementTab({
                   <th className="px-3 py-2.5">
                     {isSales ? "Consultor" : "Responsável"}
                   </th>
-                  <th className="px-3 py-2.5 text-center">Espera</th>
                   <th className="px-3 py-2.5">Etapa</th>
                   <th className="px-3 py-2.5 text-center">Duração</th>
                   <th className="px-3 py-2.5">Última Mensagem</th>
@@ -536,13 +581,13 @@ export function AttendancesManagementTab({
               <tbody className="divide-y divide-border/60">
                 {loading ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-xs text-muted-foreground">
+                    <td colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
                       Carregando atendimentos...
                     </td>
                   </tr>
                 ) : processed.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-xs text-muted-foreground">
+                    <td colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
                       Nenhum atendimento encontrado para os filtros aplicados.
                     </td>
                   </tr>
@@ -553,7 +598,7 @@ export function AttendancesManagementTab({
                       className="transition-colors hover:bg-muted/30"
                     >
                       <td className="py-3 pl-6 pr-3">
-                        {getSlaBadge(item.slaStatus, item.waitingMinutes)}
+                        {getSlaWaitCell(item.slaStatus, item.waitingMinutes, item.waitingTarget)}
                       </td>
 
                       <td className="px-3 py-3">
@@ -590,32 +635,12 @@ export function AttendancesManagementTab({
                         )}
                       </td>
 
-                      <td className="px-3 py-3 text-center">
-                        <div className="flex flex-col items-center">
-                          <span
-                            className={cn(
-                              "font-mono font-semibold text-xs",
-                              item.slaStatus === "critical"
-                                ? "text-rose-500"
-                                : item.slaStatus === "warning"
-                                ? "text-amber-500"
-                                : "text-foreground"
-                            )}
-                          >
-                            {item.waitingString}
-                          </span>
-                          <span className="text-[10px] text-muted-foreground">
-                            {item.waitingTarget === "operator" ? "Operador" : "Cliente"}
-                          </span>
-                        </div>
-                      </td>
-
                       <td className="px-3 py-3">
                         {getStatusPill(item.negotiationStatus, item.negotiationStatusLabel)}
                       </td>
 
-                      <td className="px-3 py-3 text-center font-mono text-muted-foreground">
-                        {item.totalDurationString}
+                      <td className="px-3 py-3 text-center font-mono whitespace-nowrap text-muted-foreground">
+                        {formatDurationCompact(item.totalDurationMinutes)}
                       </td>
 
                       <td className="px-3 py-3 max-w-[220px]">
