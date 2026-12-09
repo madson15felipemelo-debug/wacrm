@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
+import { fetchAllRows } from '@/lib/supabase/fetch-all';
 import { Broadcast, BroadcastRecipient, RecipientStatus } from '@/types';
 import { Button } from '@/components/ui/button';
 import {
@@ -173,13 +174,17 @@ export default function BroadcastDetailPage() {
         if (bcError) throw bcError;
         setBroadcast(bc);
 
-        const { data: recs, error: recsError } = await supabase
-          .from('broadcast_recipients')
-          .select('*, contact:contacts(*)')
-          .eq('broadcast_id', broadcastId)
-          .order('created_at', { ascending: false });
+        const { data: recs, error: recsError } = await fetchAllRows((from, to) =>
+          supabase
+            .from('broadcast_recipients')
+            .select('*, contact:contacts(*)')
+            .eq('broadcast_id', broadcastId)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, to),
+        );
 
-        if (recsError) throw recsError;
+        if (recsError) throw new Error(recsError.message);
         setRecipients(recs ?? []);
       } catch (err) {
         setError(err instanceof Error ? err.message : t('notFound'));
@@ -207,11 +212,15 @@ export default function BroadcastDetailPage() {
         const supabase = createClient();
         const [{ data: bc }, { data: recs }] = await Promise.all([
           supabase.from('broadcasts').select('*').eq('id', broadcastId).single(),
-          supabase
-            .from('broadcast_recipients')
-            .select('*, contact:contacts(*)')
-            .eq('broadcast_id', broadcastId)
-            .order('created_at', { ascending: false }),
+          fetchAllRows((from, to) =>
+            supabase
+              .from('broadcast_recipients')
+              .select('*, contact:contacts(*)')
+              .eq('broadcast_id', broadcastId)
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to),
+          ),
         ]);
         if (!cancelled) {
           if (bc) setBroadcast(bc);

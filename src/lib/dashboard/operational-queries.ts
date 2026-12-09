@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { daysAgoStart, endOfLocalDay } from './date-utils';
 import { derivePresence } from '@/lib/presence';
+import { fetchAllRows } from '@/lib/supabase/fetch-all';
 
 export interface OperationalKPIs {
   responseRate: number;
@@ -345,44 +346,65 @@ export async function loadOperationalDashboardData(
     remindersRes,
     cpfRespRes,
   ] = await Promise.all([
-    db
-      .from('conversations')
-      .select(
-        'id, status, assigned_agent_id, campaign_id, contact_id, last_message_text, last_message_at, created_at, updated_at, contact:contacts(id, name, phone)'
-      )
-      .gte('updated_at', startDate)
-      .lte('updated_at', endDate)
-      .order('last_message_at', { ascending: false }),
-    db
-      .from('messages')
-      .select('conversation_id, sender_type, content_text, created_at')
-      .gte('created_at', startDate)
-      .lte('created_at', endDate)
-      .order('created_at', { ascending: true }),
-    db
-      .from('deals')
-      .select('id, user_id, contact_id, conversation_id, status, created_at')
-      .eq('status', 'won')
-      .gte('created_at', startDate)
-      .lte('created_at', endDate),
-    db
-      .from('distribution_audit_logs')
-      .select('id, conversation_id, contact_id, status, cpf, campaign_id, campaign_name, assigned_agent_id, execution_time_ms, created_at')
-      .gte('created_at', startDate)
-      .lte('created_at', endDate),
+    fetchAllRows((from, to) =>
+      db
+        .from('conversations')
+        .select(
+          'id, status, assigned_agent_id, campaign_id, contact_id, last_message_text, last_message_at, created_at, updated_at, contact:contacts(id, name, phone)'
+        )
+        .gte('updated_at', startDate)
+        .lte('updated_at', endDate)
+        .order('last_message_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('messages')
+        .select('conversation_id, sender_type, content_text, created_at')
+        .gte('created_at', startDate)
+        .lte('created_at', endDate)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('deals')
+        .select('id, user_id, contact_id, conversation_id, status, created_at')
+        .eq('status', 'won')
+        .gte('created_at', startDate)
+        .lte('created_at', endDate)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('distribution_audit_logs')
+        .select('id, conversation_id, contact_id, status, cpf, campaign_id, campaign_name, assigned_agent_id, execution_time_ms, created_at')
+        .gte('created_at', startDate)
+        .lte('created_at', endDate)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
     db.from('profiles').select('user_id, full_name, avatar_url, account_role'),
     db.from('distribution_campaigns').select('id, name, code, client_name, max_concurrent_chats, is_active'),
     db.from('campaign_operators').select('campaign_id, user_id, is_substitute, max_capacity'),
     db.from('member_presence').select('user_id, status, last_seen_at'),
-    db
-      .from('broadcasts')
-      .select(
-        'id, name, template_name, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at'
-      )
-      .gte('created_at', startDate)
-      .lte('created_at', endDate)
-      .order('created_at', { ascending: false })
-      .limit(50),
+    fetchAllRows((from, to) =>
+      db
+        .from('broadcasts')
+        .select(
+          'id, name, template_name, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at'
+        )
+        .gte('created_at', startDate)
+        .lte('created_at', endDate)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
     db
       .from('conversation_reminders')
       .select(

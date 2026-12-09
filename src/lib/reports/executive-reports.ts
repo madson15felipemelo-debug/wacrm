@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatSeconds } from '@/lib/dashboard/operational-queries'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 
 export interface ExecutiveDailyRow {
   dateKey: string
@@ -177,52 +178,88 @@ export async function generateExecutiveReport(
     db.from('campaign_operators').select('campaign_id, user_id'),
     db.from('pipeline_stages').select('id, name'),
     db.from('flows').select('id, name'),
-    db
-      .from('conversations')
-      .select(
-        'id, contact_id, status, assigned_agent_id, campaign_id, last_message_from, last_message_at, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, contact_tags(tags(id, name)))'
-      )
-      .gte('updated_at', startIso)
-      .lte('updated_at', endIso)
-      .order('updated_at', { ascending: false })
-      .limit(1000),
-    db
-      .from('messages')
-      .select('id, conversation_id, sender_type, sender_id, ai_generated, created_at')
-      .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 2).toISOString())
-      .lte('created_at', endIso)
-      .order('created_at', { ascending: true }),
-    db
-      .from('deals')
-      .select('id, contact_id, conversation_id, status, stage_id, user_id, assigned_to, created_at, updated_at')
-      .gte('updated_at', startIso)
-      .lte('updated_at', endIso),
-    db
-      .from('conversation_reminders')
-      .select('id, conversation_id, contact_id, user_id, remind_at, done_at, created_at')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso),
-    db
-      .from('flow_runs')
-      .select('id, flow_id, conversation_id, contact_id, status, current_node_key, started_at, ended_at')
-      .gte('started_at', startIso)
-      .lte('started_at', endIso),
-    db
-      .from('distribution_audit_logs')
-      .select('id, conversation_id, cpf, campaign_id, assigned_agent_id, created_at')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso),
-    db
-      .from('broadcasts')
-      .select('id, name, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, created_at')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso),
-    db
-      .from('broadcast_recipients')
-      .select('id, status, sent_at, delivered_at, read_at, replied_at, created_at')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso)
-      .limit(1500),
+    fetchAllRows((from, to) =>
+      db
+        .from('conversations')
+        .select(
+          'id, contact_id, status, assigned_agent_id, campaign_id, last_message_from, last_message_at, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, contact_tags(tags(id, name)))'
+        )
+        .gte('updated_at', startIso)
+        .lte('updated_at', endIso)
+        .order('updated_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('messages')
+        .select('id, conversation_id, sender_type, sender_id, ai_generated, created_at')
+        .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 2).toISOString())
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('deals')
+        .select('id, contact_id, conversation_id, status, stage_id, user_id, assigned_to, created_at, updated_at')
+        .gte('updated_at', startIso)
+        .lte('updated_at', endIso)
+        .order('updated_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('conversation_reminders')
+        .select('id, conversation_id, contact_id, user_id, remind_at, done_at, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('flow_runs')
+        .select('id, flow_id, conversation_id, contact_id, status, current_node_key, started_at, ended_at')
+        .gte('started_at', startIso)
+        .lte('started_at', endIso)
+        .order('started_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('distribution_audit_logs')
+        .select('id, conversation_id, cpf, campaign_id, assigned_agent_id, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('broadcasts')
+        .select('id, name, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select('id, status, sent_at, delivered_at, read_at, replied_at, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
   ])
 
   const profileMap = new Map<string, string>()

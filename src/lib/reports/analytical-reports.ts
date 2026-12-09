@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatSeconds } from '@/lib/dashboard/operational-queries'
+import { fetchAllRows } from '@/lib/supabase/fetch-all'
 
 export type AnalyticalReportId =
   | 'relatorio_completo_detalhado'
@@ -480,6 +481,10 @@ export async function generateAnalyticalReport(
     reportId === 'tabulacoes_desfechos' ||
     reportId === 'janela_24h_meta'
   ) {
+    const broadcastLookbackIso = new Date(
+      new Date(startIso).getTime() - 86400000 * 30
+    ).toISOString()
+
     const [
       convsRes,
       msgsRes,
@@ -493,53 +498,96 @@ export async function generateAnalyticalReport(
       customValuesRes,
       broadcastRecipsRes,
     ] = await Promise.all([
-      db
-        .from('conversations')
-        .select(
-          'id, contact_id, status, assigned_agent_id, campaign_id, last_message_text, last_message_from, last_message_at, ai_autoreply_disabled, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, opted_out_reason, contact_tags(tags(id, name)))'
-        )
-        .gte('updated_at', startIso)
-        .lte('updated_at', endIso)
-        .order('last_message_at', { ascending: false })
-        .limit(800),
-      db
-        .from('messages')
-        .select(
-          'id, conversation_id, sender_type, sender_id, content_type, content_text, ai_generated, created_at'
-        )
-        .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 3).toISOString())
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: true }),
-      db
-        .from('deals')
-        .select('id, contact_id, conversation_id, title, value, status, stage_id, notes, updated_at')
-        .order('updated_at', { ascending: false }),
-      db
-        .from('conversation_reminders')
-        .select('id, conversation_id, contact_id, remind_at, comment, done_at, created_at')
-        .order('created_at', { ascending: false }),
-      db
-        .from('conversation_notes')
-        .select('id, conversation_id, author_name, body, created_at')
-        .order('created_at', { ascending: false }),
-      db
-        .from('flow_runs')
-        .select('id, flow_id, conversation_id, contact_id, status, current_node_key, end_reason, started_at, ended_at')
-        .order('started_at', { ascending: false }),
-      db
-        .from('distribution_audit_logs')
-        .select('id, conversation_id, contact_id, cpf, campaign_id, campaign_name, assigned_agent_id, assigned_agent_name, distribution_mode, strategy_used, status, reason, created_at')
-        .order('created_at', { ascending: false }),
-      db
-        .from('cpf_responsibilities')
-        .select('cpf, creditor_name, contract_ref, debtor_name'),
+      fetchAllRows((from, to) =>
+        db
+          .from('conversations')
+          .select(
+            'id, contact_id, status, assigned_agent_id, campaign_id, last_message_text, last_message_from, last_message_at, ai_autoreply_disabled, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, opted_out_reason, contact_tags(tags(id, name)))'
+          )
+          .gte('updated_at', startIso)
+          .lte('updated_at', endIso)
+          .order('last_message_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('messages')
+          .select(
+            'id, conversation_id, sender_type, sender_id, content_type, content_text, ai_generated, created_at'
+          )
+          .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 3).toISOString())
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('deals')
+          .select('id, contact_id, conversation_id, title, value, status, stage_id, notes, updated_at')
+          .order('updated_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('conversation_reminders')
+          .select('id, conversation_id, contact_id, remind_at, comment, done_at, created_at')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('conversation_notes')
+          .select('id, conversation_id, author_name, body, created_at')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('flow_runs')
+          .select('id, flow_id, conversation_id, contact_id, status, current_node_key, end_reason, started_at, ended_at')
+          .order('started_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('distribution_audit_logs')
+          .select('id, conversation_id, contact_id, cpf, campaign_id, campaign_name, assigned_agent_id, assigned_agent_name, distribution_mode, strategy_used, status, reason, created_at')
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('cpf_responsibilities')
+          .select('cpf, creditor_name, contract_ref, debtor_name')
+          .order('cpf', { ascending: true })
+          .range(from, to)
+      ),
       db.from('custom_fields').select('id, field_name'),
-      db.from('contact_custom_values').select('contact_id, custom_field_id, value'),
-      db
-        .from('broadcast_recipients')
-        .select('id, contact_id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, broadcast:broadcasts(id, name, template_name)')
-        .order('created_at', { ascending: false })
-        .limit(1000),
+      fetchAllRows((from, to) =>
+        db
+          .from('contact_custom_values')
+          .select('contact_id, custom_field_id, value')
+          .order('contact_id', { ascending: true })
+          .order('custom_field_id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('broadcast_recipients')
+          .select('id, contact_id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, broadcast:broadcasts(id, name, template_name)')
+          .gte('created_at', broadcastLookbackIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
     ])
 
     const convs = (convsRes.data ?? []) as any[]
@@ -1498,28 +1546,47 @@ export async function generateAnalyticalReport(
   // =========================================================================
   if (reportId === 'tempos_sla_operador') {
     const [convsRes, msgsRes, dealsRes, remindersRes] = await Promise.all([
-      db
-        .from('conversations')
-        .select('id, status, assigned_agent_id, campaign_id, created_at, last_message_at, updated_at')
-        .gte('updated_at', startIso)
-        .lte('updated_at', endIso),
-      db
-        .from('messages')
-        .select('id, conversation_id, sender_type, sender_id, created_at')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: true }),
-      db
-        .from('deals')
-        .select('id, user_id, assigned_to, status, created_at')
-        .eq('status', 'won')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso),
-      db
-        .from('conversation_reminders')
-        .select('id, user_id, created_at')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso),
+      fetchAllRows((from, to) =>
+        db
+          .from('conversations')
+          .select('id, status, assigned_agent_id, campaign_id, created_at, last_message_at, updated_at')
+          .gte('updated_at', startIso)
+          .lte('updated_at', endIso)
+          .order('updated_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('messages')
+          .select('id, conversation_id, sender_type, sender_id, created_at')
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: true })
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('deals')
+          .select('id, user_id, assigned_to, status, created_at')
+          .eq('status', 'won')
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('conversation_reminders')
+          .select('id, user_id, created_at')
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
     ])
 
     const convs = (convsRes.data ?? []) as any[]
@@ -1649,16 +1716,25 @@ export async function generateAnalyticalReport(
   // =========================================================================
   if (reportId === 'auditoria_distribuicao_filas') {
     const [auditsRes, cpfRespRes] = await Promise.all([
-      db
-        .from('distribution_audit_logs')
-        .select(
-          'id, conversation_id, contact_id, cpf, campaign_id, campaign_name, assigned_agent_id, assigned_agent_name, distribution_mode, strategy_used, status, reason, execution_time_ms, created_at, contact:contacts(id, name, phone)'
-        )
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .limit(800),
-      db.from('cpf_responsibilities').select('cpf, creditor_name, contract_ref'),
+      fetchAllRows((from, to) =>
+        db
+          .from('distribution_audit_logs')
+          .select(
+            'id, conversation_id, contact_id, cpf, campaign_id, campaign_name, assigned_agent_id, assigned_agent_name, distribution_mode, strategy_used, status, reason, execution_time_ms, created_at, contact:contacts(id, name, phone)'
+          )
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+      fetchAllRows((from, to) =>
+        db
+          .from('cpf_responsibilities')
+          .select('cpf, creditor_name, contract_ref')
+          .order('cpf', { ascending: true })
+          .range(from, to)
+      ),
     ])
 
     const cpfMap = new Map<string, string>()
@@ -1737,14 +1813,18 @@ export async function generateAnalyticalReport(
   // 6. AGENDAMENTOS DE RETORNO E PROMESSAS (REMINDERS)
   // =========================================================================
   if (reportId === 'retornos_agendamentos') {
-    const { data: reminders } = await db
-      .from('conversation_reminders')
-      .select(
-        'id, conversation_id, user_id, remind_at, comment, done_at, created_at, contact:contacts(id, name, phone)'
-      )
-      .gte('remind_at', startIso)
-      .lte('remind_at', endIso)
-      .order('remind_at', { ascending: true })
+    const { data: reminders } = await fetchAllRows((from, to) =>
+      db
+        .from('conversation_reminders')
+        .select(
+          'id, conversation_id, user_id, remind_at, comment, done_at, created_at, contact:contacts(id, name, phone)'
+        )
+        .gte('remind_at', startIso)
+        .lte('remind_at', endIso)
+        .order('remind_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, to)
+    )
 
     const rows: AnalyticalReportRow[] = []
     let pending = 0
@@ -1802,15 +1882,18 @@ export async function generateAnalyticalReport(
   // 8. ENVIOS ANALÍTICOS DE DISPAROS (BROADCAST RECIPIENTS)
   // =========================================================================
   if (reportId === 'disparos_analitico') {
-    const { data: recips } = await db
-      .from('broadcast_recipients')
-      .select(
-        'id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(id, name, template_name)'
-      )
-      .gte('created_at', startIso)
-      .lte('created_at', endIso)
-      .order('created_at', { ascending: false })
-      .limit(1000)
+    const { data: recips } = await fetchAllRows((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select(
+          'id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(id, name, template_name)'
+        )
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    )
 
     const rows: AnalyticalReportRow[] = []
     let delivered = 0
@@ -1880,14 +1963,18 @@ export async function generateAnalyticalReport(
   // 9. DESEMPENHO CONSOLIDADO DE LOTES DISPARADOS NO PERÍODO
   // =========================================================================
   if (reportId === 'lotes_disparos_periodo') {
-    const { data: broadcasts } = await db
-      .from('broadcasts')
-      .select(
-        'id, name, template_name, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at'
-      )
-      .gte('created_at', startIso)
-      .lte('created_at', endIso)
-      .order('created_at', { ascending: false })
+    const { data: broadcasts } = await fetchAllRows((from, to) =>
+      db
+        .from('broadcasts')
+        .select(
+          'id, name, template_name, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at'
+        )
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    )
 
     const rows: AnalyticalReportRow[] = []
     let totalSent = 0
@@ -1945,29 +2032,39 @@ export async function generateAnalyticalReport(
   // 10. HIGIENIZAÇÃO DE BASE: OPT-OUTS, FALHAS META E Nº DE TERCEIROS
   // =========================================================================
   const [optOutsRes, failedRecipRes, inboundMsgsRes] = await Promise.all([
-    db
-      .from('contacts')
-      .select('id, name, phone, opted_out_at, opted_out_reason')
-      .not('opted_out_at', 'is', null)
-      .gte('opted_out_at', startIso)
-      .lte('opted_out_at', endIso)
-      .order('opted_out_at', { ascending: false }),
-    db
-      .from('broadcast_recipients')
-      .select('id, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(name, template_name)')
-      .eq('status', 'failed')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso)
-      .order('created_at', { ascending: false })
-      .limit(400),
-    db
-      .from('messages')
-      .select('id, conversation_id, content_text, created_at, conversation:conversations(id, contact:contacts(id, name, phone, opted_out_at))')
-      .eq('sender_type', 'customer')
-      .gte('created_at', startIso)
-      .lte('created_at', endIso)
-      .order('created_at', { ascending: false })
-      .limit(600),
+    fetchAllRows((from, to) =>
+      db
+        .from('contacts')
+        .select('id, name, phone, opted_out_at, opted_out_reason')
+        .not('opted_out_at', 'is', null)
+        .gte('opted_out_at', startIso)
+        .lte('opted_out_at', endIso)
+        .order('opted_out_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select('id, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(name, template_name)')
+        .eq('status', 'failed')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
+    fetchAllRows((from, to) =>
+      db
+        .from('messages')
+        .select('id, conversation_id, content_text, created_at, conversation:conversations(id, contact:contacts(id, name, phone, opted_out_at))')
+        .eq('sender_type', 'customer')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    ),
   ])
 
   const rows: AnalyticalReportRow[] = []
