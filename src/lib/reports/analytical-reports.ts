@@ -323,7 +323,7 @@ export const ANALYTICAL_REPORT_DEFINITIONS: AnalyticalReportDefinition[] = [
     category: 'disparos_higienizacao',
     categoryLabel: 'Disparos em Massa & Higienização',
     description:
-      'Rastreamento individual de cada contato acionado via disparo de template: horário de envio, entrega, leitura, resposta do cliente, tempo até responder e erros da Meta.',
+      'Rastreamento individual de cada contato acionado via disparo de template: horário de envio, entrega, leitura, clique no botão URL, primeira resposta do cliente, tempo até responder e erros da Meta.',
     columns: [
       { key: 'sentAt', label: 'Data / Hora Envio', type: 'datetime' },
       { key: 'contactName', label: 'Contato', type: 'text' },
@@ -332,7 +332,9 @@ export const ANALYTICAL_REPORT_DEFINITIONS: AnalyticalReportDefinition[] = [
       { key: 'templateName', label: 'Template Meta', type: 'mono' },
       { key: 'deliveryStatus', label: 'Status na Meta', type: 'badge', align: 'center' },
       { key: 'readAt', label: 'Leitura', type: 'datetime' },
+      { key: 'urlClicked', label: 'Clique na URL', type: 'badge', align: 'center' },
       { key: 'repliedAt', label: 'Resposta / Tempo', type: 'text' },
+      { key: 'firstReplyText', label: 'Primeira Resposta do Cliente', type: 'text' },
       { key: 'errorDetail', label: 'Observação / Erro Meta', type: 'text' },
     ],
   },
@@ -1882,33 +1884,123 @@ export async function generateAnalyticalReport(
   // 8. ENVIOS ANALÍTICOS DE DISPAROS (BROADCAST RECIPIENTS)
   // =========================================================================
   if (reportId === 'disparos_analitico') {
-    const { data: recips } = await fetchAllRows((from, to) =>
+    const replyWindowEndIso = new Date(
+      new Date(endIso).getTime() + 86400000 * 14
+    ).toISOString()
+
+    // Try selecting click-tracking columns (migration 046); gracefully fall back
+    // if the migration has not been applied yet so the report never errors.
+    let recipsRes: { data: any[]; error: { message: string } | null } =
+      await fetchAllRows<any>((from, to) =>
+        db
+          .from('broadcast_recipients')
+          .select(
+            'id, contact_id, status, sent_at, delivered_at, read_at, replied_at, clicked_at, click_count, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(id, name, template_name)'
+          )
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      )
+
+    if (recipsRes.error && /clicked_at|click_count/i.test(recipsRes.error.message)) {
+      recipsRes = await fetchAllRows<any>((from, to) =>
+        db
+          .from('broadcast_recipients')
+          .select(
+            'id, contact_id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(id, name, template_name)'
+          )
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      )
+    }
+
+    const inboundMsgsRes = await fetchAllRows((from, to) =>
       db
-        .from('broadcast_recipients')
+        .from('messages')
         .select(
-          'id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, contact:contacts(id, name, phone), broadcast:broadcasts(id, name, template_name)'
+          'id, conversation_id, content_type, content_text, created_at, conversation:conversations(id, contact_id)'
         )
+        .eq('sender_type', 'customer')
         .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
+        .lte('created_at', replyWindowEndIso)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
         .range(from, to)
     )
+
+    const recips = (recipsRes.data ?? []) as any[]
+
+    // Group customer inbound messages chronologically per contact_id
+    type InboundMsgItem = {
+      ts: number
+      conversationId: string
+      text: string
+    }
+    const formatInboundPreview = (m: any): string => {
+      const txt = typeof m.content_text === 'string' ? m.content_text.trim() : ''
+      if (txt) return txt
+      const kind = String(m.content_type || '').toLowerCase()
+      if (kind === 'audio') return '[Áudio]'
+      if (kind === 'image') return '[Imagem]'
+      if (kind === 'video') return '[Vídeo]'
+      if (kind === 'document') return '[Documento]'
+      if (kind === 'sticker') return '[Figurinha]'
+      if (kind === 'location') return '[Localização]'
+      return '[Mensagem]'
+    }
+
+    const inboundByContact = new Map<string, InboundMsgItem[]>()
+    for (const m of (inboundMsgsRes.data ?? []) as any[]) {
+      const contactId = m.conversation?.contact_id as string | undefined
+      if (!contactId) continue
+      const item: InboundMsgItem = {
+        ts: new Date(m.created_at).getTime(),
+        conversationId: m.conversation_id || m.conversation?.id || '',
+        text: formatInboundPreview(m),
+      }
+      const list = inboundByContact.get(contactId)
+      if (list) list.push(item)
+      else inboundByContact.set(contactId, [item])
+    }
+
+    // Track per-contact sorted send timestamps so when a contact received multiple
+    // broadcasts in the period, each row matches the first reply after THAT send
+    // and before the next send.
+    const sendTimesByContact = new Map<string, number[]>()
+    for (const r of recips) {
+      const cid = (r.contact_id || r.contact?.id) as string | undefined
+      if (!cid) continue
+      const refMs = new Date(r.sent_at || r.created_at).getTime()
+      const list = sendTimesByContact.get(cid)
+      if (list) list.push(refMs)
+      else sendTimesByContact.set(cid, [refMs])
+    }
+    for (const list of sendTimesByContact.values()) {
+      list.sort((a, b) => a - b)
+    }
 
     const rows: AnalyticalReportRow[] = []
     let delivered = 0
     let read = 0
     let replied = 0
+    let clicked = 0
     let failed = 0
 
-    for (const r of (recips ?? []) as any[]) {
+    for (const r of recips) {
       const st = r.status || 'pending'
       if (st === 'delivered' || st === 'read' || st === 'replied') delivered++
       if (st === 'read' || st === 'replied') read++
       if (st === 'replied' || r.replied_at) replied++
+      if (r.clicked_at) clicked++
       if (st === 'failed') failed++
 
       const sentMs = r.sent_at ? new Date(r.sent_at).getTime() : 0
+      const refMs = sentMs || new Date(r.created_at).getTime()
       const replyMs = r.replied_at ? new Date(r.replied_at).getTime() : 0
       const replyDiffStr =
         sentMs && replyMs && replyMs >= sentMs
@@ -1916,6 +2008,21 @@ export async function generateAnalyticalReport(
           : r.replied_at
             ? formatDateTimeBR(r.replied_at)
             : 'Sem resposta'
+
+      // Find exact first inbound reply from this contact after this broadcast send
+      const contactId = (r.contact_id || r.contact?.id) as string | undefined
+      let firstReply: InboundMsgItem | undefined
+      if (contactId) {
+        const contactMsgs = inboundByContact.get(contactId)
+        if (contactMsgs && contactMsgs.length > 0) {
+          const contactSends = sendTimesByContact.get(contactId) ?? []
+          const nextSendMs = contactSends.find((t) => t > refMs) ?? Infinity
+          firstReply = contactMsgs.find((m) => m.ts >= refMs && m.ts < nextSendMs)
+        }
+      }
+
+      const clickCount = Number(r.click_count || 0)
+      const hasClicked = Boolean(r.clicked_at) || clickCount > 0
 
       const badgeMap: Record<string, { label: string; tone: 'success' | 'primary' | 'info' | 'warning' | 'danger' | 'neutral' }> = {
         replied: { label: 'Respondido pelo Devedor', tone: 'success' },
@@ -1929,6 +2036,7 @@ export async function generateAnalyticalReport(
 
       rows.push({
         id: r.id,
+        conversationId: firstReply?.conversationId || undefined,
         cells: {
           sentAt: { text: formatDateTimeBR(r.sent_at || r.created_at), raw: r.sent_at || r.created_at },
           contactName: { text: r.contact?.name || 'Contato' },
@@ -1937,7 +2045,18 @@ export async function generateAnalyticalReport(
           templateName: { text: r.broadcast?.template_name || '—' },
           deliveryStatus: { text: badge.label, badgeTone: badge.tone },
           readAt: { text: formatDateTimeBR(r.read_at) },
+          urlClicked: hasClicked
+            ? {
+                text: clickCount > 1 ? `Clicou (${clickCount}x)` : 'Clicou na URL',
+                badgeTone: 'success',
+                subtext: r.clicked_at ? formatDateTimeBR(r.clicked_at) : undefined,
+              }
+            : {
+                text: 'Não clicou',
+                badgeTone: 'neutral',
+              },
           repliedAt: { text: replyDiffStr },
+          firstReplyText: { text: firstReply?.text || '—' },
           errorDetail: { text: r.error_message || 'OK · Processado pela Meta' },
         },
       })
@@ -1951,8 +2070,8 @@ export async function generateAnalyticalReport(
       totalRows: rows.length,
       summary: [
         { label: 'Total Acionado no Período', value: rows.length, tone: 'primary' },
-        { label: 'Entregues', value: delivered, tone: 'default' },
-        { label: 'Visualizados (Lidos)', value: read, tone: 'default' },
+        { label: 'Entregues / Lidos', value: `${delivered} entr · ${read} lidos`, tone: 'default' },
+        { label: 'Cliques na URL', value: clicked, tone: clicked > 0 ? 'success' : 'default' },
         { label: 'Respondidos / Falhas', value: `${replied} resp · ${failed} falhas`, tone: 'success' },
       ],
       rows,

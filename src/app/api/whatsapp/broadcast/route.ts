@@ -2,7 +2,10 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
-import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
+import {
+  buildTrackingButtonParams,
+  type SendTimeParams,
+} from '@/lib/whatsapp/template-send-builder'
 import { isMessageTemplate } from '@/lib/whatsapp/template-row-guard'
 import { findOptedOutPhones, OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
 import {
@@ -48,6 +51,8 @@ interface BroadcastResult {
  */
 interface NewRecipient {
   phone: string
+  /** Optional broadcast_recipients.id used for per-recipient URL click tracking. */
+  recipientId?: string
   /** Body variable values, one per {{N}}. Legacy field. */
   params?: string[]
   /**
@@ -213,6 +218,19 @@ export async function POST(request: Request) {
       let sentMessageId: string | null = null
       let lastError: string | null = null
 
+      const trackedButtonParams = buildTrackingButtonParams(
+        templateRow,
+        recipient.recipientId,
+        recipient.messageParams?.buttonParams,
+      )
+      const mergedMessageParams: SendTimeParams | undefined =
+        recipient.messageParams || trackedButtonParams
+          ? {
+              ...(recipient.messageParams ?? {}),
+              ...(trackedButtonParams ? { buttonParams: trackedButtonParams } : {}),
+            }
+          : undefined
+
       for (const variant of variants) {
         try {
           const result = await sendTemplateMessage({
@@ -222,7 +240,7 @@ export async function POST(request: Request) {
             templateName: template_name,
             language: template_language || 'en_US',
             template: templateRow ?? undefined,
-            messageParams: recipient.messageParams,
+            messageParams: mergedMessageParams,
             params: recipient.params ?? [],
           })
           sentMessageId = result.messageId

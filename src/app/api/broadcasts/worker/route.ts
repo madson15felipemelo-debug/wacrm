@@ -3,6 +3,7 @@ import { isAuthorizedCron } from '@/lib/cron/auth'
 import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
+import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
 import {
@@ -215,6 +216,8 @@ async function sendOne(
   let messageId: string | null = null
   let lastError = 'Unknown error'
 
+  const buttonParams = buildTrackingButtonParams(template ?? undefined, row.id)
+
   for (const variant of phoneVariants(phone)) {
     try {
       const result = await sendTemplateMessage({
@@ -225,6 +228,7 @@ async function sendOne(
         language: row.broadcasts.template_language,
         template: template ?? undefined,
         params: row.template_params ?? [],
+        ...(buttonParams ? { messageParams: { buttonParams } } : {}),
       })
       messageId = result.messageId
       break

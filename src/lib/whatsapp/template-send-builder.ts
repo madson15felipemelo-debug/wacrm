@@ -167,6 +167,37 @@ function buttonNeedsSendParam(
   }
 }
 
+export function isTrackedRedirectUrlButton(button: TemplateButton): boolean {
+  return (
+    button.type === 'URL' &&
+    /\/r\/wa\//i.test(button.url) &&
+    extractVariableIndices(button.url).length > 0
+  );
+}
+
+/**
+ * Populates `buttonParams[i]` with `trackingToken` (usually `broadcast_recipients.id`)
+ * for any tracked `/r/wa/...{{1}}` URL button in `template`, without overriding
+ * explicit caller-provided buttonParams.
+ */
+export function buildTrackingButtonParams(
+  template: MessageTemplate | null | undefined,
+  trackingToken: string | null | undefined,
+  existing?: Record<number, string>,
+): Record<number, string> | undefined {
+  const token = trackingToken?.trim();
+  if (!template?.buttons?.length || !token) return existing;
+
+  let merged: Record<number, string> | undefined = existing ? { ...existing } : undefined;
+  template.buttons.forEach((btn, i) => {
+    if (isTrackedRedirectUrlButton(btn) && !merged?.[i]) {
+      if (!merged) merged = {};
+      merged[i] = token;
+    }
+  });
+  return merged;
+}
+
 function buildButtonComponent(
   button: TemplateButton,
   index: number,
@@ -178,7 +209,9 @@ function buildButtonComponent(
     case 'URL': {
       // Each URL button is its own component with sub_type=url and
       // the button's index in the template's buttons array.
-      if (!override || !override.trim()) {
+      const resolvedValue =
+        override?.trim() || (isTrackedRedirectUrlButton(button) ? 'direct' : '');
+      if (!resolvedValue) {
         throw new Error(
           `URL button #${index + 1} uses {{1}} — requires a buttonParams[${index}] value.`,
         );
@@ -187,7 +220,7 @@ function buildButtonComponent(
         type: 'button',
         sub_type: 'url',
         index: String(index),
-        parameters: [{ type: 'text', text: override }],
+        parameters: [{ type: 'text', text: resolvedValue }],
       };
     }
     case 'COPY_CODE': {

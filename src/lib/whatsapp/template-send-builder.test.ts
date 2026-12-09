@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildSendComponents } from './template-send-builder';
+import {
+  buildSendComponents,
+  buildTrackingButtonParams,
+} from './template-send-builder';
 import type { MessageTemplate } from '@/types';
 
 function row(overrides: Partial<MessageTemplate> = {}): MessageTemplate {
@@ -273,5 +276,38 @@ describe('buildSendComponents — end-to-end mix', () => {
     // QUICK_REPLY at index 0 doesn't need send-time params, so only the
     // URL button at index 1 emits a component.
     expect((components[2] as { index: string }).index).toBe('1');
+  });
+
+  it('auto-populates tracked /r/wa/ URL buttons with recipientId and falls back to direct when omitted', () => {
+    const tpl = row({
+      body_text: 'Olá {{1}}',
+      buttons: [
+        { type: 'QUICK_REPLY', text: 'Cancelar envio' },
+        {
+          type: 'URL',
+          text: 'Falar com especialista',
+          url: 'https://wacrm-smoky.vercel.app/r/wa/5596991430282?r={{1}}',
+        },
+      ],
+    });
+
+    const buttonParams = buildTrackingButtonParams(tpl, '11111111-2222-3333-4444-555555555555');
+    expect(buttonParams).toEqual({ 1: '11111111-2222-3333-4444-555555555555' });
+
+    const withRecipient = buildSendComponents(tpl, { body: ['Maria'], buttonParams });
+    expect(withRecipient[1]).toEqual({
+      type: 'button',
+      sub_type: 'url',
+      index: '1',
+      parameters: [{ type: 'text', text: '11111111-2222-3333-4444-555555555555' }],
+    });
+
+    const withoutRecipient = buildSendComponents(tpl, { body: ['Maria'] });
+    expect(withoutRecipient[1]).toEqual({
+      type: 'button',
+      sub_type: 'url',
+      index: '1',
+      parameters: [{ type: 'text', text: 'direct' }],
+    });
   });
 });

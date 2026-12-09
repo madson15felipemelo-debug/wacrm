@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
+import { createClient } from '@supabase/supabase-js'
 
 /**
  * Public redirect route (`/r/wa/[phone]`) used when a WhatsApp Message Template
@@ -8,9 +9,14 @@ import { NextResponse } from 'next/server'
  * with error_subcode 2388081 ("Os botões não podem conter links diretos para o WhatsApp").
  * Routing the URL button through `/r/wa/<phone>` on our own domain satisfies Meta's
  * template validator while still opening `https://wa.me/<phone>` in 1 tap.
+ *
+ * When a dynamic template appends `r=<broadcast_recipient_id>`, human clicks are
+ * asynchronously recorded in `broadcast_recipients` via `after()` with zero added
+ * redirect latency (link-preview bots are ignored so they never trigger false clicks).
  */
 const WHATSAPP_PREVIEW_BOT_RE = /WhatsApp/i
 const META_VALIDATOR_BOT_RE = /facebookexternalhit|Facebot/i
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 const PREVIEW_HTML = `<!doctype html>
 <html lang="pt-BR">
@@ -24,6 +30,38 @@ const PREVIEW_HTML = `<!doctype html>
 </head>
 <body>Atendimento Oficial</body>
 </html>`
+
+async function recordRecipientClick(recipientId: string): Promise<void> {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!url || !key) return
+
+  const admin = createClient(url, key)
+  try {
+    const { error: rpcError } = await admin.rpc('record_broadcast_recipient_click', {
+      p_recipient_id: recipientId,
+    })
+    if (!rpcError) return
+
+    // Fallback if migration added columns without the RPC function
+    const { data: existing } = await admin
+      .from('broadcast_recipients')
+      .select('clicked_at, click_count')
+      .eq('id', recipientId)
+      .maybeSingle()
+
+    if (!existing) return
+    await admin
+      .from('broadcast_recipients')
+      .update({
+        clicked_at: existing.clicked_at ?? new Date().toISOString(),
+        click_count: Number(existing.click_count ?? 0) + 1,
+      })
+      .eq('id', recipientId)
+  } catch {
+    // Non-blocking: never break or delay the WhatsApp redirect
+  }
+}
 
 export async function GET(
   request: Request,
@@ -58,6 +96,13 @@ export async function GET(
   }
 
   const reqUrl = new URL(request.url)
+  const recipientId = reqUrl.searchParams.get('r')?.trim() ?? ''
+  if (UUID_RE.test(recipientId)) {
+    after(async () => {
+      await recordRecipientClick(recipientId)
+    })
+  }
+
   const text = reqUrl.searchParams.get('text')
   const target = new URL(`https://wa.me/${cleanPhone}`)
   if (text) {

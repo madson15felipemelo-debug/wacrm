@@ -522,11 +522,13 @@ export async function resolveWhatsAppUrlButtonsForMeta(
 
       const query = waTarget.text ? `?text=${encodeURIComponent(waTarget.text)}` : '';
 
-      // 1. Try our own CRM domain's `/r/wa/[phone]` redirect and verify it's publicly reachable
+      // 1. Try our own CRM domain's `/r/wa/[phone]` redirect and verify it's publicly reachable.
+      //    Appends `&r={{1}}` (or `?r={{1}}`) at the very end so Meta approves a dynamic
+      //    URL button and each broadcast recipient gets individual click tracking automatically.
       for (const origin of uniqueOrigins) {
-        const ownRedirectUrl = `${origin}/r/wa/${waTarget.phone}${query}`;
+        const probeUrl = `${origin}/r/wa/${waTarget.phone}${query}`;
         try {
-          const probe = await fetch(ownRedirectUrl, {
+          const probe = await fetch(probeUrl, {
             method: 'GET',
             redirect: 'manual',
             signal: AbortSignal.timeout(4000),
@@ -536,7 +538,10 @@ export async function resolveWhatsAppUrlButtonsForMeta(
             (probe.status === 301 || probe.status === 302 || probe.status === 307 || probe.status === 308) &&
             loc.startsWith('https://wa.me/')
           ) {
-            return { ...b, url: ownRedirectUrl };
+            const sep = query ? '&' : '?';
+            const trackedUrl = `${probeUrl}${sep}r={{1}}`;
+            const sampleUrl = `${probeUrl}${sep}r=00000000-0000-0000-0000-000000000000`;
+            return { ...b, url: trackedUrl, example: sampleUrl };
           }
         } catch {
           // Try next origin or fallback

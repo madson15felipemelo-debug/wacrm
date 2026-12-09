@@ -19,6 +19,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
+import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import {
   sanitizePhoneForMeta,
@@ -281,6 +282,11 @@ export async function deliverBroadcast(
     let sentMessageId: string | null = null;
     let lastError: string | null = null;
 
+    const buttonParams = buildTrackingButtonParams(
+      plan.templateRow,
+      recipient.recipientRowId,
+    );
+
     for (const variant of variants) {
       try {
         const result = await sendTemplateMessage({
@@ -291,6 +297,7 @@ export async function deliverBroadcast(
           language: plan.templateLanguage,
           template: plan.templateRow ?? undefined,
           params: recipient.params,
+          ...(buttonParams ? { messageParams: { buttonParams } } : {}),
         });
         sentMessageId = result.messageId;
         lastError = null;

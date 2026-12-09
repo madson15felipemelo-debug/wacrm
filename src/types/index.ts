@@ -446,6 +446,8 @@ export interface BroadcastRecipient {
   delivered_at?: string;
   read_at?: string;
   replied_at?: string;
+  clicked_at?: string | null;
+  click_count?: number | null;
   error_message?: string;
   /**
    * Meta's message id, persisted when the broadcast send succeeds so
