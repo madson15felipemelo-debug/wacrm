@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fetchAllRows } from './fetch-all'
+import { fetchAllRows, fetchByIdsInChunks } from './fetch-all'
 
 describe('fetchAllRows', () => {
   it('returns all rows across multiple pages past the 1000-row cap', async () => {
@@ -60,5 +60,38 @@ describe('fetchAllRows', () => {
 
     expect(res.error).toEqual({ message: 'boom' })
     expect(res.data).toHaveLength(10)
+  })
+})
+
+describe('fetchByIdsInChunks', () => {
+  it('deduplicates IDs, splits into chunks, and paginates each chunk', async () => {
+    const ids = ['a', 'b', 'c', 'a', 'd', 'e']
+    const seenChunks: string[][] = []
+    const res = await fetchByIdsInChunks(
+      ids,
+      async (chunk, from, to) => {
+        if (from === 0) seenChunks.push(chunk)
+        const rows = chunk.flatMap((id) => [
+          { id: `${id}-1` },
+          { id: `${id}-2` },
+        ])
+        return { data: rows.slice(from, to + 1), error: null }
+      },
+      { chunkSize: 2, pageSize: 3 },
+    )
+
+    expect(res.error).toBeNull()
+    expect(seenChunks).toEqual([['a', 'b'], ['c', 'd'], ['e']])
+    expect(res.data).toHaveLength(10)
+  })
+
+  it('short-circuits with empty array when no IDs are provided', async () => {
+    let called = false
+    const res = await fetchByIdsInChunks([], async () => {
+      called = true
+      return { data: [], error: null }
+    })
+    expect(called).toBe(false)
+    expect(res).toEqual({ data: [], error: null })
   })
 })

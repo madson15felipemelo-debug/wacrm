@@ -42,3 +42,56 @@ export async function fetchAllRows<T = any>(
 
   return { data: all, error: null }
 }
+
+export interface FetchByIdsOptions extends FetchAllOptions {
+  /** Number of IDs per `.in(...)` chunk (default 200 to stay well under URL limits). */
+  chunkSize?: number
+  /** Max chunks fetched in parallel (default 4). */
+  concurrency?: number
+}
+
+/**
+ * Fetches all rows matching a set of IDs by splitting the ID list into safe
+ * `.in(...)` chunks and paging each chunk past Supabase's 1000-row ceiling.
+ *
+ * Designed for million-row tables: instead of scanning an entire table (e.g.
+ * all messages, deals, notes, or custom values), callers first fetch the rows
+ * in the selected date window and then load related rows strictly for those IDs.
+ */
+export async function fetchByIdsInChunks<T = any>(
+  ids: readonly string[],
+  buildChunkPage: (
+    chunkIds: string[],
+    from: number,
+    to: number,
+  ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
+  options: FetchByIdsOptions = {},
+): Promise<{ data: T[]; error: { message: string } | null }> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)))
+  if (uniqueIds.length === 0) return { data: [], error: null }
+
+  const chunkSize = Math.max(1, options.chunkSize ?? 200)
+  const concurrency = Math.max(1, options.concurrency ?? 4)
+  const chunks: string[][] = []
+  for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+    chunks.push(uniqueIds.slice(i, i + chunkSize))
+  }
+
+  const all: T[] = []
+  let firstError: { message: string } | null = null
+
+  for (let i = 0; i < chunks.length; i += concurrency) {
+    const wave = chunks.slice(i, i + concurrency)
+    const results = await Promise.all(
+      wave.map((chunk) =>
+        fetchAllRows<T>((from, to) => buildChunkPage(chunk, from, to), options),
+      ),
+    )
+    for (const r of results) {
+      if (r.error && !firstError) firstError = r.error
+      if (r.data.length > 0) all.push(...r.data)
+    }
+  }
+
+  return { data: all, error: firstError }
+}

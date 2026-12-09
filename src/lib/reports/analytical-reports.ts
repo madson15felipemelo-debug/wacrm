@@ -1,6 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatSeconds } from '@/lib/dashboard/operational-queries'
-import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { fetchAllRows, fetchByIdsInChunks } from '@/lib/supabase/fetch-all'
 
 export type AnalyticalReportId =
   | 'relatorio_completo_detalhado'
@@ -486,104 +486,116 @@ export async function generateAnalyticalReport(
     const broadcastLookbackIso = new Date(
       new Date(startIso).getTime() - 86400000 * 30
     ).toISOString()
+    const msgLookbackIso = new Date(
+      new Date(startIso).getTime() - 86400000 * 3
+    ).toISOString()
 
+    // Step 1 (Million-row safe): fetch ONLY conversations inside the selected date window.
+    const convsRes = await fetchAllRows((from, to) =>
+      db
+        .from('conversations')
+        .select(
+          'id, contact_id, status, assigned_agent_id, campaign_id, last_message_text, last_message_from, last_message_at, ai_autoreply_disabled, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, opted_out_reason, contact_tags(tags(id, name)))'
+        )
+        .gte('updated_at', startIso)
+        .lte('updated_at', endIso)
+        .order('last_message_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    )
+
+    const convs = (convsRes.data ?? []) as any[]
+    const convIds = convs.map((c) => c.id as string).filter(Boolean)
+    const contactIds = convs
+      .map((c) => (c.contact_id || c.contact?.id) as string | undefined)
+      .filter((id): id is string => Boolean(id))
+
+    // Step 2 (Million-row safe): load related tables scoped strictly to the
+    // conversation/contact IDs of this date window via indexed `.in(...)` chunks.
     const [
-      convsRes,
       msgsRes,
       dealsRes,
       remindersRes,
       notesRes,
       flowRunsRes,
       auditsRes,
-      cpfRespRes,
       customFieldsRes,
       customValuesRes,
       broadcastRecipsRes,
     ] = await Promise.all([
-      fetchAllRows((from, to) =>
-        db
-          .from('conversations')
-          .select(
-            'id, contact_id, status, assigned_agent_id, campaign_id, last_message_text, last_message_from, last_message_at, ai_autoreply_disabled, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, opted_out_reason, contact_tags(tags(id, name)))'
-          )
-          .gte('updated_at', startIso)
-          .lte('updated_at', endIso)
-          .order('last_message_at', { ascending: false })
-          .order('id', { ascending: false })
-          .range(from, to)
-      ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(convIds, (chunk, from, to) =>
         db
           .from('messages')
           .select(
             'id, conversation_id, sender_type, sender_id, content_type, content_text, ai_generated, created_at'
           )
-          .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 3).toISOString())
+          .in('conversation_id', chunk)
+          .gte('created_at', msgLookbackIso)
           .lte('created_at', endIso)
           .order('created_at', { ascending: true })
           .order('id', { ascending: true })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(contactIds, (chunk, from, to) =>
         db
           .from('deals')
           .select('id, contact_id, conversation_id, title, value, status, stage_id, notes, updated_at')
+          .in('contact_id', chunk)
           .order('updated_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(convIds, (chunk, from, to) =>
         db
           .from('conversation_reminders')
           .select('id, conversation_id, contact_id, remind_at, comment, done_at, created_at')
+          .in('conversation_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(convIds, (chunk, from, to) =>
         db
           .from('conversation_notes')
           .select('id, conversation_id, author_name, body, created_at')
+          .in('conversation_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(convIds, (chunk, from, to) =>
         db
           .from('flow_runs')
           .select('id, flow_id, conversation_id, contact_id, status, current_node_key, end_reason, started_at, ended_at')
+          .in('conversation_id', chunk)
           .order('started_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(convIds, (chunk, from, to) =>
         db
           .from('distribution_audit_logs')
           .select('id, conversation_id, contact_id, cpf, campaign_id, campaign_name, assigned_agent_id, assigned_agent_name, distribution_mode, strategy_used, status, reason, created_at')
+          .in('conversation_id', chunk)
           .order('created_at', { ascending: false })
           .order('id', { ascending: false })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
-        db
-          .from('cpf_responsibilities')
-          .select('cpf, creditor_name, contract_ref, debtor_name')
-          .order('cpf', { ascending: true })
-          .range(from, to)
-      ),
       db.from('custom_fields').select('id, field_name'),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(contactIds, (chunk, from, to) =>
         db
           .from('contact_custom_values')
           .select('contact_id, custom_field_id, value')
+          .in('contact_id', chunk)
           .order('contact_id', { ascending: true })
           .order('custom_field_id', { ascending: true })
           .range(from, to)
       ),
-      fetchAllRows((from, to) =>
+      fetchByIdsInChunks(contactIds, (chunk, from, to) =>
         db
           .from('broadcast_recipients')
           .select('id, contact_id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, broadcast:broadcasts(id, name, template_name)')
+          .in('contact_id', chunk)
           .gte('created_at', broadcastLookbackIso)
           .lte('created_at', endIso)
           .order('created_at', { ascending: false })
@@ -592,7 +604,23 @@ export async function generateAnalyticalReport(
       ),
     ])
 
-    const convs = (convsRes.data ?? []) as any[]
+    // Fetch CPF metadata strictly for CPFs that appeared in this date window's audits
+    const auditCpfs = Array.from(
+      new Set(
+        ((auditsRes.data ?? []) as any[])
+          .map((a) => (a.cpf ? String(a.cpf).replace(/\D/g, '') : ''))
+          .filter(Boolean)
+      )
+    )
+    const cpfRespRes = await fetchByIdsInChunks(auditCpfs, (chunk, from, to) =>
+      db
+        .from('cpf_responsibilities')
+        .select('cpf, creditor_name, contract_ref, debtor_name')
+        .in('cpf', chunk)
+        .order('cpf', { ascending: true })
+        .range(from, to)
+    )
+
     const msgs = (msgsRes.data ?? []) as any[]
 
     // Group messages per conversation
@@ -1919,12 +1947,38 @@ export async function generateAnalyticalReport(
       )
     }
 
-    const inboundMsgsRes = await fetchAllRows((from, to) =>
+    const recips = (recipsRes.data ?? []) as any[]
+
+    // Million-row safe: look up conversations ONLY for contacts in this broadcast
+    // slice (using idx_conversations_account_contact), then load inbound messages
+    // ONLY for those matching conversation IDs (using idx_messages_conv_sender_created).
+    const recipContactIds = recips
+      .map((r) => (r.contact_id || r.contact?.id) as string | undefined)
+      .filter((id): id is string => Boolean(id))
+
+    const convLookupRes = await fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
+      db
+        .from('conversations')
+        .select('id, contact_id')
+        .in('contact_id', chunk)
+        .order('id', { ascending: true })
+        .range(from, to)
+    )
+
+    const convToContact = new Map<string, string>()
+    const matchedConvIds: string[] = []
+    for (const c of (convLookupRes.data ?? []) as any[]) {
+      if (c.id && c.contact_id) {
+        convToContact.set(c.id, c.contact_id)
+        matchedConvIds.push(c.id)
+      }
+    }
+
+    const inboundMsgsRes = await fetchByIdsInChunks(matchedConvIds, (chunk, from, to) =>
       db
         .from('messages')
-        .select(
-          'id, conversation_id, content_type, content_text, created_at, conversation:conversations(id, contact_id)'
-        )
+        .select('id, conversation_id, content_type, content_text, created_at')
+        .in('conversation_id', chunk)
         .eq('sender_type', 'customer')
         .gte('created_at', startIso)
         .lte('created_at', replyWindowEndIso)
@@ -1932,8 +1986,6 @@ export async function generateAnalyticalReport(
         .order('id', { ascending: true })
         .range(from, to)
     )
-
-    const recips = (recipsRes.data ?? []) as any[]
 
     // Group customer inbound messages chronologically per contact_id
     type InboundMsgItem = {
@@ -1956,16 +2008,19 @@ export async function generateAnalyticalReport(
 
     const inboundByContact = new Map<string, InboundMsgItem[]>()
     for (const m of (inboundMsgsRes.data ?? []) as any[]) {
-      const contactId = m.conversation?.contact_id as string | undefined
+      const contactId = convToContact.get(m.conversation_id)
       if (!contactId) continue
       const item: InboundMsgItem = {
         ts: new Date(m.created_at).getTime(),
-        conversationId: m.conversation_id || m.conversation?.id || '',
+        conversationId: m.conversation_id || '',
         text: formatInboundPreview(m),
       }
       const list = inboundByContact.get(contactId)
       if (list) list.push(item)
       else inboundByContact.set(contactId, [item])
+    }
+    for (const list of inboundByContact.values()) {
+      list.sort((a, b) => a.ts - b.ts)
     }
 
     // Track per-contact sorted send timestamps so when a contact received multiple
