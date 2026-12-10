@@ -103,6 +103,8 @@ export interface LiveHumanAttendance {
   waitingTarget?: 'operator' | 'client';
   campaignName: string;
   startedAt: string;
+  startedAtMs?: number;
+  waitingSeconds?: number;
   agentName: string;
   agentAvatar?: string | null;
   agentInitials: string;
@@ -118,6 +120,7 @@ export interface MailingPerformanceRow {
   name: string;
   campaignName: string;
   date: string;
+  dateMs?: number;
   sentCount: number;
   invalidCount: number;
   invalidRate: number;
@@ -136,6 +139,7 @@ export interface ScheduledAgreementRow {
   conversationId?: string;
   campaignName: string;
   scheduledDate: string;
+  scheduledDateMs?: number;
   clientName: string;
   contactPhone: string;
   operatorName: string;
@@ -169,6 +173,7 @@ export interface AttendanceDetailRow {
   lastMessageSnippet: string;
   lastMessageSender: 'client' | 'agent' | 'bot';
   lastMessageAt: string;
+  lastMessageTimestampMs?: number;
   priority: 'Alta' | 'Média' | 'Baixa' | 'Crítica' | 'Normal';
 }
 
@@ -876,6 +881,8 @@ export async function loadOperationalDashboardData(
         waitingTarget,
         campaignName,
         startedAt: startedAtFormatted,
+        startedAtMs: createdTimeMs,
+        waitingSeconds,
         agentName,
         agentAvatar: agentProf?.avatar_url || null,
         agentInitials: getInitials(agentName),
@@ -928,6 +935,7 @@ export async function loadOperationalDashboardData(
       lastMessageSnippet: c.last_message_text || lastMsg?.content_text || 'Sem mensagens recentes',
       lastMessageSender: lastSender,
       lastMessageAt: lastMessageAtFormatted,
+      lastMessageTimestampMs: lastInteractionTimeMs,
       priority: slaStatus === 'critical' ? 'Crítica' : slaStatus === 'warning' ? 'Alta' : 'Normal',
     });
   }
@@ -948,7 +956,8 @@ export async function loadOperationalDashboardData(
     else if (b.status === 'scheduled' || b.status === 'draft') mappedStatus = 'scheduled';
     else if (b.status === 'failed') mappedStatus = 'paused';
 
-    const dateStr = new Date(b.scheduled_at || b.created_at).toLocaleDateString('pt-BR', {
+    const dateObj = new Date(b.scheduled_at || b.created_at);
+    const dateStr = dateObj.toLocaleDateString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -959,6 +968,7 @@ export async function loadOperationalDashboardData(
       name: b.name,
       campaignName: b.template_name || 'Disparo Geral',
       date: dateStr,
+      dateMs: dateObj.getTime(),
       sentCount: sent,
       invalidCount: failed,
       invalidRate,
@@ -982,7 +992,8 @@ export async function loadOperationalDashboardData(
     const camp = conv?.campaign_id ? campaignById.get(conv.campaign_id) : undefined;
     const opProf = profileByUserId.get(r.user_id);
     const opName = opProf?.full_name || 'Operador';
-    const schedDate = new Date(r.remind_at).toLocaleString('pt-BR', {
+    const schedObj = new Date(r.remind_at);
+    const schedDate = schedObj.toLocaleString('pt-BR', {
       day: '2-digit',
       month: '2-digit',
       year: 'numeric',
@@ -995,6 +1006,7 @@ export async function loadOperationalDashboardData(
       conversationId: r.conversation_id,
       campaignName: camp?.name || 'Sem carteira',
       scheduledDate: schedDate,
+      scheduledDateMs: schedObj.getTime(),
       clientName: r.contact?.name || conv?.contact?.name || 'Cliente',
       contactPhone: r.contact?.phone || conv?.contact?.phone || '—',
       operatorName: opName,

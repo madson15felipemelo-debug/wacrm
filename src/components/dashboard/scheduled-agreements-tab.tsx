@@ -9,6 +9,14 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Search, Clock } from "lucide-react";
+import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header";
+
+type ScheduledSortKey = "scheduledDate" | "clientName" | "campaignName" | "operatorName" | "tabulation";
 
 interface ScheduledAgreementsTabProps {
   scheduled: ScheduledAgreementRow[];
@@ -24,18 +32,46 @@ export function ScheduledAgreementsTab({
   const isSales = mode === "sales";
   const router = useRouter();
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<SortState<ScheduledSortKey>>({
+    key: "scheduledDate",
+    direction: "asc",
+  });
+
+  const handleSort = (key: ScheduledSortKey, defaultDir: SortDirection = "asc") => {
+    setSort((prev) => toggleSortState(prev, key, defaultDir));
+  };
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return scheduled;
-    const q = search.toLowerCase();
-    return scheduled.filter(
-      (s) =>
-        s.clientName.toLowerCase().includes(q) ||
-        s.campaignName.toLowerCase().includes(q) ||
-        s.operatorName.toLowerCase().includes(q) ||
-        s.observation.toLowerCase().includes(q)
-    );
-  }, [scheduled, search]);
+    const base = !search.trim()
+      ? [...scheduled]
+      : scheduled.filter((s) => {
+          const q = search.toLowerCase();
+          return (
+            s.clientName.toLowerCase().includes(q) ||
+            s.campaignName.toLowerCase().includes(q) ||
+            s.operatorName.toLowerCase().includes(q) ||
+            s.observation.toLowerCase().includes(q)
+          );
+        });
+    const dir = sort.direction === "asc" ? 1 : -1;
+    base.sort((a, b) => {
+      switch (sort.key) {
+        case "scheduledDate":
+          return ((a.scheduledDateMs ?? 0) - (b.scheduledDateMs ?? 0)) * dir;
+        case "clientName":
+          return a.clientName.localeCompare(b.clientName, "pt-BR") * dir;
+        case "campaignName":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir;
+        case "operatorName":
+          return a.operatorName.localeCompare(b.operatorName, "pt-BR") * dir;
+        case "tabulation":
+          return a.tabulation.localeCompare(b.tabulation, "pt-BR") * dir;
+        default:
+          return 0;
+      }
+    });
+    return base;
+  }, [scheduled, search, sort]);
 
   return (
     <Card className="border border-border shadow-xs">
@@ -77,18 +113,12 @@ export function ScheduledAgreementsTab({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <th className="py-2.5 pl-6 pr-3">Data Prevista</th>
-                <th className="px-3 py-2.5">
-                  {isSales ? "Lead / Cliente" : "Cliente"}
-                </th>
+                <SortableHeader label="Data Prevista" sortKey="scheduledDate" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="py-2.5 pl-6 pr-3" />
+                <SortableHeader label={isSales ? "Lead / Cliente" : "Cliente"} sortKey="clientName" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
                 <th className="px-3 py-2.5">Telefone</th>
-                <th className="px-3 py-2.5">
-                  {isSales ? "Funil / Equipe" : "Carteira"}
-                </th>
-                <th className="px-3 py-2.5">
-                  {isSales ? "Consultor" : "Operador"}
-                </th>
-                <th className="px-3 py-2.5">Status</th>
+                <SortableHeader label={isSales ? "Funil / Equipe" : "Carteira"} sortKey="campaignName" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
+                <SortableHeader label={isSales ? "Consultor" : "Operador"} sortKey="operatorName" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
+                <SortableHeader label="Status" sortKey="tabulation" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
                 <th className="px-3 py-2.5">Observação</th>
                 <th className="py-2.5 pl-3 pr-6 text-right">Ação</th>
               </tr>

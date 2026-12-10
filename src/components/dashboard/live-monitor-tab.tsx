@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type {
   RealtimeCounters,
@@ -8,6 +8,12 @@ import type {
   LiveHumanAttendance,
 } from "@/lib/dashboard/operational-queries";
 import { formatDurationCompact } from "./attendances-management-tab";
+import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -33,6 +39,18 @@ interface LiveMonitorTabProps {
   mode?: "collection" | "sales";
 }
 
+type QueueSortKey = "sla" | "client" | "campaign" | "stage" | "priority";
+type HumanSortKey = "startedAt" | "client" | "campaign" | "agent" | "lastInteraction" | "status" | "sla";
+
+function liveSlaRank(status: "good" | "warning" | "critical", target?: "operator" | "client"): number {
+  if (target === "client") return 0;
+  return status === "critical" ? 3 : status === "warning" ? 2 : 1;
+}
+
+function priorityRank(priority: LiveQueueItem["priority"]): number {
+  return priority === "VIP" ? 3 : priority === "Alta" ? 2 : 1;
+}
+
 export function LiveMonitorTab({
   realtime,
   liveQueue,
@@ -44,10 +62,82 @@ export function LiveMonitorTab({
   const router = useRouter();
   const [activeSubView, setActiveSubView] = useState<"queue" | "human">("queue");
   const [queuePage, setQueuePage] = useState(1);
+  const [queueSort, setQueueSort] = useState<SortState<QueueSortKey>>({
+    key: "sla",
+    direction: "desc",
+  });
+  const [humanSort, setHumanSort] = useState<SortState<HumanSortKey>>({
+    key: "sla",
+    direction: "desc",
+  });
+
+  const handleQueueSort = (key: QueueSortKey, defaultDir: SortDirection = "desc") => {
+    setQueueSort((prev) => toggleSortState(prev, key, defaultDir));
+    setQueuePage(1);
+  };
+
+  const handleHumanSort = (key: HumanSortKey, defaultDir: SortDirection = "desc") => {
+    setHumanSort((prev) => toggleSortState(prev, key, defaultDir));
+  };
+
+  const sortedQueue = useMemo(() => {
+    const dir = queueSort.direction === "asc" ? 1 : -1;
+    return [...liveQueue].sort((a, b) => {
+      switch (queueSort.key) {
+        case "sla": {
+          const rankDiff =
+            liveSlaRank(a.slaStatus, a.waitingTarget) -
+            liveSlaRank(b.slaStatus, b.waitingTarget);
+          if (rankDiff !== 0) return rankDiff * dir;
+          return (a.waitingSeconds - b.waitingSeconds) * dir;
+        }
+        case "client":
+          return a.clientName.localeCompare(b.clientName, "pt-BR") * dir;
+        case "campaign":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir;
+        case "stage":
+          return a.currentChannel.localeCompare(b.currentChannel, "pt-BR") * dir;
+        case "priority":
+          return (priorityRank(a.priority) - priorityRank(b.priority)) * dir;
+        default:
+          return 0;
+      }
+    });
+  }, [liveQueue, queueSort]);
+
+  const sortedHuman = useMemo(() => {
+    const dir = humanSort.direction === "asc" ? 1 : -1;
+    return [...liveHuman].sort((a, b) => {
+      switch (humanSort.key) {
+        case "startedAt":
+          return ((a.startedAtMs ?? 0) - (b.startedAtMs ?? 0)) * dir;
+        case "client":
+          return a.clientName.localeCompare(b.clientName, "pt-BR") * dir;
+        case "campaign":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir;
+        case "agent":
+          return a.agentName.localeCompare(b.agentName, "pt-BR") * dir;
+        case "lastInteraction":
+          return ((a.waitingSeconds ?? 0) - (b.waitingSeconds ?? 0)) * dir;
+        case "status":
+          return a.statusTabulation.localeCompare(b.statusTabulation, "pt-BR") * dir;
+        case "sla": {
+          const rankDiff =
+            liveSlaRank(a.slaStatus, a.waitingTarget) -
+            liveSlaRank(b.slaStatus, b.waitingTarget);
+          if (rankDiff !== 0) return rankDiff * dir;
+          return ((a.waitingSeconds ?? 0) - (b.waitingSeconds ?? 0)) * dir;
+        }
+        default:
+          return 0;
+      }
+    });
+  }, [liveHuman, humanSort]);
+
   const QUEUE_PAGE_SIZE = 50;
-  const totalQueuePages = Math.max(1, Math.ceil(liveQueue.length / QUEUE_PAGE_SIZE));
+  const totalQueuePages = Math.max(1, Math.ceil(sortedQueue.length / QUEUE_PAGE_SIZE));
   const safeQueuePage = Math.min(queuePage, totalQueuePages);
-  const visibleQueue = liveQueue.slice(
+  const visibleQueue = sortedQueue.slice(
     (safeQueuePage - 1) * QUEUE_PAGE_SIZE,
     safeQueuePage * QUEUE_PAGE_SIZE,
   );
@@ -334,15 +424,48 @@ export function LiveMonitorTab({
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2.5 pl-6 pr-3">SLA / Espera</th>
-                    <th className="px-3 py-2.5">
-                      {isSales ? "Lead / Cliente" : "Cliente"}
-                    </th>
-                    <th className="px-3 py-2.5">
-                      {isSales ? "Funil / Equipe" : "Carteira"}
-                    </th>
-                    <th className="px-3 py-2.5 text-center">Etapa</th>
-                    <th className="px-3 py-2.5 text-center">Prioridade</th>
+                    <SortableHeader
+                      label="SLA / Espera"
+                      sortKey="sla"
+                      activeSort={queueSort}
+                      onSort={handleQueueSort}
+                      defaultDirection="desc"
+                      className="py-2.5 pl-6 pr-3"
+                    />
+                    <SortableHeader
+                      label={isSales ? "Lead / Cliente" : "Cliente"}
+                      sortKey="client"
+                      activeSort={queueSort}
+                      onSort={handleQueueSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label={isSales ? "Funil / Equipe" : "Carteira"}
+                      sortKey="campaign"
+                      activeSort={queueSort}
+                      onSort={handleQueueSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label="Etapa"
+                      sortKey="stage"
+                      activeSort={queueSort}
+                      onSort={handleQueueSort}
+                      defaultDirection="asc"
+                      align="center"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label="Prioridade"
+                      sortKey="priority"
+                      activeSort={queueSort}
+                      onSort={handleQueueSort}
+                      defaultDirection="desc"
+                      align="center"
+                      className="px-3 py-2.5"
+                    />
                     <th className="py-2.5 pl-3 pr-6 text-right">Ação</th>
                   </tr>
                 </thead>
@@ -454,19 +577,63 @@ export function LiveMonitorTab({
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2.5 pl-6 pr-3">Início</th>
-                    <th className="px-3 py-2.5">
-                      {isSales ? "Lead / Cliente" : "Cliente"}
-                    </th>
-                    <th className="px-3 py-2.5">
-                      {isSales ? "Funil / Equipe" : "Carteira"}
-                    </th>
-                    <th className="px-3 py-2.5">
-                      {isSales ? "Consultor" : "Operador"}
-                    </th>
-                    <th className="px-3 py-2.5 text-center">Última Interação</th>
-                    <th className="px-3 py-2.5">Status</th>
-                    <th className="px-3 py-2.5">SLA</th>
+                    <SortableHeader
+                      label="Início"
+                      sortKey="startedAt"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="desc"
+                      className="py-2.5 pl-6 pr-3"
+                    />
+                    <SortableHeader
+                      label={isSales ? "Lead / Cliente" : "Cliente"}
+                      sortKey="client"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label={isSales ? "Funil / Equipe" : "Carteira"}
+                      sortKey="campaign"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label={isSales ? "Consultor" : "Operador"}
+                      sortKey="agent"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label="Última Interação"
+                      sortKey="lastInteraction"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="desc"
+                      align="center"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label="Status"
+                      sortKey="status"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="asc"
+                      className="px-3 py-2.5"
+                    />
+                    <SortableHeader
+                      label="SLA"
+                      sortKey="sla"
+                      activeSort={humanSort}
+                      onSort={handleHumanSort}
+                      defaultDirection="desc"
+                      className="px-3 py-2.5"
+                    />
                     <th className="py-2.5 pl-3 pr-6 text-right">Ação</th>
                   </tr>
                 </thead>
@@ -477,14 +644,14 @@ export function LiveMonitorTab({
                         Carregando atendimentos...
                       </td>
                     </tr>
-                  ) : liveHuman.length === 0 ? (
+                  ) : sortedHuman.length === 0 ? (
                     <tr>
                       <td colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
                         Nenhum atendimento humano em andamento no momento.
                       </td>
                     </tr>
                   ) : (
-                    liveHuman.map((att) => (
+                    sortedHuman.map((att) => (
                       <tr key={att.id} className="transition-colors hover:bg-muted/30">
                         <td className="py-3 pl-6 pr-3 whitespace-nowrap font-mono font-medium text-foreground">
                           {att.startedAt}

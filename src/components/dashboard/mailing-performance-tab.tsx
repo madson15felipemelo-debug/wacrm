@@ -15,6 +15,24 @@ import {
   Search,
   Download,
 } from "lucide-react";
+import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header";
+
+type MailingSortKey =
+  | "date"
+  | "name"
+  | "campaignName"
+  | "status"
+  | "sentCount"
+  | "invalidCount"
+  | "repliedCount"
+  | "transferredToHumanCount"
+  | "agreementsCount"
+  | "conversionRate";
 
 interface MailingPerformanceTabProps {
   mailings: MailingPerformanceRow[];
@@ -29,16 +47,54 @@ export function MailingPerformanceTab({
 }: MailingPerformanceTabProps) {
   const isSales = mode === "sales";
   const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<SortState<MailingSortKey>>({
+    key: "date",
+    direction: "desc",
+  });
+
+  const handleSort = (key: MailingSortKey, defaultDir: SortDirection = "desc") => {
+    setSort((prev) => toggleSortState(prev, key, defaultDir));
+  };
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return mailings;
-    const q = search.toLowerCase();
-    return mailings.filter(
-      (m) =>
-        m.name.toLowerCase().includes(q) ||
-        m.campaignName.toLowerCase().includes(q)
-    );
-  }, [mailings, search]);
+    const base = !search.trim()
+      ? [...mailings]
+      : mailings.filter((m) => {
+          const q = search.toLowerCase();
+          return (
+            m.name.toLowerCase().includes(q) ||
+            m.campaignName.toLowerCase().includes(q)
+          );
+        });
+    const dir = sort.direction === "asc" ? 1 : -1;
+    base.sort((a, b) => {
+      switch (sort.key) {
+        case "date":
+          return ((a.dateMs ?? 0) - (b.dateMs ?? 0)) * dir;
+        case "name":
+          return a.name.localeCompare(b.name, "pt-BR") * dir;
+        case "campaignName":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir;
+        case "status":
+          return a.status.localeCompare(b.status, "pt-BR") * dir;
+        case "sentCount":
+          return (a.sentCount - b.sentCount) * dir;
+        case "invalidCount":
+          return (a.invalidCount - b.invalidCount) * dir;
+        case "repliedCount":
+          return (a.repliedCount - b.repliedCount) * dir;
+        case "transferredToHumanCount":
+          return (a.transferredToHumanCount - b.transferredToHumanCount) * dir;
+        case "agreementsCount":
+          return (a.agreementsCount - b.agreementsCount) * dir;
+        case "conversionRate":
+          return (a.conversionRate - b.conversionRate) * dir;
+        default:
+          return 0;
+      }
+    });
+    return base;
+  }, [mailings, search, sort]);
 
   const totals = useMemo(() => {
     const totalSent = mailings.reduce((acc, m) => acc + m.sentCount, 0);
@@ -254,18 +310,16 @@ export function MailingPerformanceTab({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2.5 pl-6 pr-3">Data</th>
-                  <th className="px-3 py-2.5">Lote</th>
-                  <th className="px-3 py-2.5">Template</th>
-                  <th className="px-3 py-2.5 text-center">Status</th>
-                  <th className="px-3 py-2.5 text-center">Enviadas</th>
-                  <th className="px-3 py-2.5 text-center">Inválidos</th>
-                  <th className="px-3 py-2.5 text-center">Respostas</th>
-                  <th className="px-3 py-2.5 text-center">Transbordo</th>
-                  <th className="px-3 py-2.5 text-center font-semibold text-emerald-500">
-                    {isSales ? "Fechamentos" : "Acordos"}
-                  </th>
-                  <th className="py-2.5 pl-3 pr-6 text-right">Conversão</th>
+                  <SortableHeader label="Data" sortKey="date" activeSort={sort} onSort={handleSort} defaultDirection="desc" className="py-2.5 pl-6 pr-3" />
+                  <SortableHeader label="Lote" sortKey="name" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
+                  <SortableHeader label="Template" sortKey="campaignName" activeSort={sort} onSort={handleSort} defaultDirection="asc" className="px-3 py-2.5" />
+                  <SortableHeader label="Status" sortKey="status" activeSort={sort} onSort={handleSort} defaultDirection="asc" align="center" className="px-3 py-2.5" />
+                  <SortableHeader label="Enviadas" sortKey="sentCount" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="center" className="px-3 py-2.5" />
+                  <SortableHeader label="Inválidos" sortKey="invalidCount" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="center" className="px-3 py-2.5" />
+                  <SortableHeader label="Respostas" sortKey="repliedCount" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="center" className="px-3 py-2.5" />
+                  <SortableHeader label="Transbordo" sortKey="transferredToHumanCount" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="center" className="px-3 py-2.5" />
+                  <SortableHeader label={isSales ? "Fechamentos" : "Acordos"} sortKey="agreementsCount" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="center" className="px-3 py-2.5" buttonClassName="font-semibold text-emerald-500 hover:text-emerald-400" />
+                  <SortableHeader label="Conversão" sortKey="conversionRate" activeSort={sort} onSort={handleSort} defaultDirection="desc" align="right" className="py-2.5 pl-3 pr-6" />
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">

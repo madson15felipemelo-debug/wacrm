@@ -16,6 +16,12 @@ import {
 } from "@/components/ui/popover"
 import { MiniCalendarPicker } from "@/components/dashboard/mini-calendar-picker"
 import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header"
+import {
   AlertCircle,
   Bot,
   Briefcase,
@@ -88,6 +94,61 @@ function adaptFunnelLabel(label: string, isSales: boolean): string {
     .replace(/Operador Humano/gi, "Consultor Humano")
 }
 
+function parseDurationSecOrNull(label: string): number | null {
+  const s = label.trim()
+  if (!s || s === "—") return null
+  let total = 0
+  let matched = false
+  const d = s.match(/(\d+)d/)
+  const h = s.match(/(\d+)h/)
+  const m = s.match(/(\d+)m/)
+  const sec = s.match(/(\d+)s/)
+  if (d) { total += Number(d[1]) * 86400; matched = true }
+  if (h) { total += Number(h[1]) * 3600; matched = true }
+  if (m) { total += Number(m[1]) * 60; matched = true }
+  if (sec) { total += Number(sec[1]); matched = true }
+  return matched ? total : null
+}
+
+function compareNullableNum(a: number | null, b: number | null, dir: number): number {
+  if (a === null && b === null) return 0
+  if (a === null) return 1
+  if (b === null) return -1
+  return (a - b) * dir
+}
+
+type DailySortKey =
+  | "dateKey"
+  | "broadcastSent"
+  | "inboundReplies"
+  | "activeConversations"
+  | "retainedAutoCount"
+  | "humanAttendedCount"
+  | "avgWaitTmeSec"
+  | "avgOperatorTmrSec"
+  | "closedCount"
+  | "positiveOutcomesCount"
+
+type CampaignSortKey =
+  | "campaignName"
+  | "clientOrCreditor"
+  | "operatorsCount"
+  | "cpfsTriaged"
+  | "totalConversations"
+  | "autoRetainedPercent"
+  | "avgTmeLabel"
+  | "avgTmrLabel"
+  | "promisesCount"
+  | "agreementsCount"
+  | "positiveConversionPercent"
+
+type TabulationSortKey =
+  | "tabulation"
+  | "count"
+  | "sharePercent"
+  | "closedByOperator"
+  | "closedByAuto"
+
 interface ExecutiveReportsViewProps {
   startDate: string
   endDate: string
@@ -124,6 +185,28 @@ export function ExecutiveReportsView({
   const [appliedKey, setAppliedKey] = useState<string | null>(
     initialCached ? initialKey : null
   )
+  const [dailySort, setDailySort] = useState<SortState<DailySortKey>>({
+    key: "dateKey",
+    direction: "desc",
+  })
+  const [campaignSort, setCampaignSort] = useState<SortState<CampaignSortKey>>({
+    key: "totalConversations",
+    direction: "desc",
+  })
+  const [tabulationSort, setTabulationSort] = useState<SortState<TabulationSortKey>>({
+    key: "count",
+    direction: "desc",
+  })
+
+  const handleDailySort = (key: DailySortKey, defaultDir: SortDirection = "desc") => {
+    setDailySort((prev) => toggleSortState(prev, key, defaultDir))
+  }
+  const handleCampaignSort = (key: CampaignSortKey, defaultDir: SortDirection = "desc") => {
+    setCampaignSort((prev) => toggleSortState(prev, key, defaultDir))
+  }
+  const handleTabulationSort = (key: TabulationSortKey, defaultDir: SortDirection = "desc") => {
+    setTabulationSort((prev) => toggleSortState(prev, key, defaultDir))
+  }
 
   const initialFetchedRef = useRef(Boolean(initialCached))
   const requestSeqRef = useRef(0)
@@ -194,6 +277,72 @@ export function ExecutiveReportsView({
     initialFetchedRef.current = true
     void fetchExecutiveData()
   }, [fetchExecutiveData])
+
+  const sortedDailySeries = useMemo(() => {
+    const rows = [...(data?.dailySeries ?? [])]
+    const dir = dailySort.direction === "asc" ? 1 : -1
+    rows.sort((a, b) => {
+      switch (dailySort.key) {
+        case "dateKey":
+          return a.dateKey.localeCompare(b.dateKey) * dir
+        case "avgWaitTmeSec":
+          return compareNullableNum(
+            a.avgWaitTmeSec > 0 ? a.avgWaitTmeSec : null,
+            b.avgWaitTmeSec > 0 ? b.avgWaitTmeSec : null,
+            dir
+          )
+        case "avgOperatorTmrSec":
+          return compareNullableNum(
+            a.avgOperatorTmrSec > 0 ? a.avgOperatorTmrSec : null,
+            b.avgOperatorTmrSec > 0 ? b.avgOperatorTmrSec : null,
+            dir
+          )
+        default:
+          return ((a[dailySort.key] as number) - (b[dailySort.key] as number)) * dir
+      }
+    })
+    return rows
+  }, [data?.dailySeries, dailySort])
+
+  const sortedCampaigns = useMemo(() => {
+    const rows = [...(data?.campaignsComparison ?? [])]
+    const dir = campaignSort.direction === "asc" ? 1 : -1
+    rows.sort((a, b) => {
+      switch (campaignSort.key) {
+        case "campaignName":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir
+        case "clientOrCreditor":
+          return a.clientOrCreditor.localeCompare(b.clientOrCreditor, "pt-BR") * dir
+        case "avgTmeLabel":
+          return compareNullableNum(
+            parseDurationSecOrNull(a.avgTmeLabel),
+            parseDurationSecOrNull(b.avgTmeLabel),
+            dir
+          )
+        case "avgTmrLabel":
+          return compareNullableNum(
+            parseDurationSecOrNull(a.avgTmrLabel),
+            parseDurationSecOrNull(b.avgTmrLabel),
+            dir
+          )
+        default:
+          return ((a[campaignSort.key] as number) - (b[campaignSort.key] as number)) * dir
+      }
+    })
+    return rows
+  }, [data?.campaignsComparison, campaignSort])
+
+  const sortedTabulations = useMemo(() => {
+    const rows = [...(data?.tabulationMatrix ?? [])]
+    const dir = tabulationSort.direction === "asc" ? 1 : -1
+    rows.sort((a, b) => {
+      if (tabulationSort.key === "tabulation") {
+        return a.tabulation.localeCompare(b.tabulation, "pt-BR") * dir
+      }
+      return ((a[tabulationSort.key] as number) - (b[tabulationSort.key] as number)) * dir
+    })
+    return rows
+  }, [data?.tabulationMatrix, tabulationSort])
 
   const dailyTotals = useMemo(() => {
     const rows = data?.dailySeries ?? []
@@ -899,24 +1048,16 @@ export function ExecutiveReportsView({
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                <th className="px-4 py-3">Data</th>
-                <th className="px-4 py-3 text-right">Disparos Enviados</th>
-                <th className="px-4 py-3 text-right">
-                  {isSales ? "Msgs de Leads" : "Msgs de Devedores"}
-                </th>
-                <th className="px-4 py-3 text-right">Conversas Ativas</th>
-                <th className="px-4 py-3 text-right">100% Robô / IA</th>
-                <th className="px-4 py-3 text-right">
-                  {isSales ? "Atend. Consultor" : "Atend. Humano"}
-                </th>
-                <th className="px-4 py-3 text-right">TME (1ª Resp)</th>
-                <th className="px-4 py-3 text-right">
-                  {isSales ? "TMR Consultor" : "TMR Operador"}
-                </th>
-                <th className="px-4 py-3 text-right">Encerradas</th>
-                <th className="px-4 py-3 text-right">
-                  {isSales ? "Vendas / Retornos" : "Acordos / Promessas"}
-                </th>
+                <SortableHeader label="Data" sortKey="dateKey" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" className="px-4 py-3" />
+                <SortableHeader label="Disparos Enviados" sortKey="broadcastSent" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "Msgs de Leads" : "Msgs de Devedores"} sortKey="inboundReplies" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label="Conversas Ativas" sortKey="activeConversations" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label="100% Robô / IA" sortKey="retainedAutoCount" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "Atend. Consultor" : "Atend. Humano"} sortKey="humanAttendedCount" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label="TME (1ª Resp)" sortKey="avgWaitTmeSec" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "TMR Consultor" : "TMR Operador"} sortKey="avgOperatorTmrSec" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label="Encerradas" sortKey="closedCount" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "Vendas / Retornos" : "Acordos / Promessas"} sortKey="positiveOutcomesCount" activeSort={dailySort} onSort={handleDailySort} defaultDirection="desc" align="right" className="px-4 py-3" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -930,7 +1071,7 @@ export function ExecutiveReportsView({
                     ))}
                   </tr>
                 ))
-              ) : (data?.dailySeries ?? []).length === 0 ? (
+              ) : sortedDailySeries.length === 0 ? (
                 <tr>
                   <td
                     colSpan={10}
@@ -940,7 +1081,7 @@ export function ExecutiveReportsView({
                   </td>
                 </tr>
               ) : (
-                (data?.dailySeries ?? []).map((d) => (
+                sortedDailySeries.map((d) => (
                   <tr key={d.dateKey} className="hover:bg-muted/25">
                     <td className="whitespace-nowrap px-4 py-3 font-mono font-semibold text-foreground tabular-nums">
                       {d.dateLabel}
@@ -1050,29 +1191,17 @@ export function ExecutiveReportsView({
           <table className="w-full border-collapse text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                <th className="px-4 py-3">
-                  {isSales ? "Funil / Equipe" : "Carteira"}
-                </th>
-                <th className="px-4 py-3">
-                  {isSales ? "Segmento / Origem" : "Cliente / Credor"}
-                </th>
-                <th className="px-3 py-3 text-right">
-                  {isSales ? "Consultores" : "Operadores"}
-                </th>
-                <th className="px-3 py-3 text-right">
-                  {isSales ? "Leads Qualificados" : "CPFs Triados"}
-                </th>
-                <th className="px-3 py-3 text-right">Conversas</th>
-                <th className="px-3 py-3 text-right">% Retido Robô/IA</th>
-                <th className="px-3 py-3 text-right">TME Médio</th>
-                <th className="px-3 py-3 text-right">TMR Médio</th>
-                <th className="px-3 py-3 text-right">
-                  {isSales ? "Agendamentos" : "Promessas"}
-                </th>
-                <th className="px-3 py-3 text-right">
-                  {isSales ? "Vendas / Ganhos" : "Acordos"}
-                </th>
-                <th className="px-4 py-3 text-right">Conversão (%)</th>
+                <SortableHeader label={isSales ? "Funil / Equipe" : "Carteira"} sortKey="campaignName" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="asc" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "Segmento / Origem" : "Cliente / Credor"} sortKey="clientOrCreditor" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="asc" className="px-4 py-3" />
+                <SortableHeader label={isSales ? "Consultores" : "Operadores"} sortKey="operatorsCount" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label={isSales ? "Leads Qualificados" : "CPFs Triados"} sortKey="cpfsTriaged" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label="Conversas" sortKey="totalConversations" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label="% Retido Robô/IA" sortKey="autoRetainedPercent" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label="TME Médio" sortKey="avgTmeLabel" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label="TMR Médio" sortKey="avgTmrLabel" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label={isSales ? "Agendamentos" : "Promessas"} sortKey="promisesCount" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label={isSales ? "Vendas / Ganhos" : "Acordos"} sortKey="agreementsCount" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                <SortableHeader label="Conversão (%)" sortKey="positiveConversionPercent" activeSort={campaignSort} onSort={handleCampaignSort} defaultDirection="desc" align="right" className="px-4 py-3" />
               </tr>
             </thead>
             <tbody className="divide-y divide-border/60">
@@ -1086,7 +1215,7 @@ export function ExecutiveReportsView({
                     ))}
                   </tr>
                 ))
-              ) : (data?.campaignsComparison ?? []).length === 0 ? (
+              ) : sortedCampaigns.length === 0 ? (
                 <tr>
                   <td
                     colSpan={11}
@@ -1096,7 +1225,7 @@ export function ExecutiveReportsView({
                   </td>
                 </tr>
               ) : (
-                (data?.campaignsComparison ?? []).map((c) => (
+                sortedCampaigns.map((c) => (
                   <tr key={c.campaignId} className="hover:bg-muted/25">
                     <td className="px-4 py-3 font-semibold text-foreground">
                       {c.campaignName}
@@ -1311,11 +1440,11 @@ export function ExecutiveReportsView({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  <th className="px-4 py-3">Tabulação / Desfecho</th>
-                  <th className="px-3 py-3 text-right">Qtd.</th>
-                  <th className="px-3 py-3 text-right">% Total</th>
-                  <th className="px-3 py-3 text-right">Enc. Operador</th>
-                  <th className="px-3 py-3 text-right">Enc. Robô/IA</th>
+                  <SortableHeader label="Tabulação / Desfecho" sortKey="tabulation" activeSort={tabulationSort} onSort={handleTabulationSort} defaultDirection="asc" className="px-4 py-3" />
+                  <SortableHeader label="Qtd." sortKey="count" activeSort={tabulationSort} onSort={handleTabulationSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                  <SortableHeader label="% Total" sortKey="sharePercent" activeSort={tabulationSort} onSort={handleTabulationSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                  <SortableHeader label="Enc. Operador" sortKey="closedByOperator" activeSort={tabulationSort} onSort={handleTabulationSort} defaultDirection="desc" align="right" className="px-3 py-3" />
+                  <SortableHeader label="Enc. Robô/IA" sortKey="closedByAuto" activeSort={tabulationSort} onSort={handleTabulationSort} defaultDirection="desc" align="right" className="px-3 py-3" />
                   <th className="px-4 py-3">Operador Destaque</th>
                 </tr>
               </thead>
@@ -1330,7 +1459,7 @@ export function ExecutiveReportsView({
                       ))}
                     </tr>
                   ))
-                ) : (data?.tabulationMatrix ?? []).length === 0 ? (
+                ) : sortedTabulations.length === 0 ? (
                   <tr>
                     <td
                       colSpan={6}
@@ -1340,7 +1469,7 @@ export function ExecutiveReportsView({
                     </td>
                   </tr>
                 ) : (
-                  (data?.tabulationMatrix ?? []).map((tm, idx) => (
+                  sortedTabulations.map((tm, idx) => (
                     <tr key={idx} className="hover:bg-muted/25">
                       <td className="px-4 py-3">
                         <span

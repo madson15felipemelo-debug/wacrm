@@ -23,6 +23,12 @@ import { MiniCalendarPicker } from "@/components/dashboard/mini-calendar-picker"
 import { ExecutiveReportsView } from "@/components/reports/executive-reports-view"
 import { ReportsCatalogHub } from "@/components/reports/reports-catalog-hub"
 import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header"
+import {
   AlertCircle,
   ArrowLeft,
   BarChart3,
@@ -64,6 +70,84 @@ function getDateSpanDays(startYmd: string, endYmd: string): number {
   const e = new Date(`${endYmd}T12:00:00`)
   if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 1
   return Math.max(1, differenceInCalendarDays(e, s) + 1)
+}
+
+const NON_SORTABLE_COLUMN_RE =
+  /reply_text|first_reply|error|snippet|message|comment|note|observ|summary|reason|motivo|detail|preview/i
+
+function isAnalyticalColumnSortable(col: { key: string; type?: string }): boolean {
+  if (col.type === "phone") return false
+  if (NON_SORTABLE_COLUMN_RE.test(col.key)) return false
+  return true
+}
+
+function parseBrDateTimeMs(text: string): number | null {
+  const m = text.match(/(\d{2})\/(\d{2})\/(\d{4})(?:[,\s]+(\d{2}):(\d{2})(?::(\d{2}))?)?/)
+  if (!m) return null
+  const [, dd, mm, yyyy, hh = "0", min = "0", ss = "0"] = m
+  const ms = new Date(
+    Number(yyyy),
+    Number(mm) - 1,
+    Number(dd),
+    Number(hh),
+    Number(min),
+    Number(ss)
+  ).getTime()
+  return Number.isNaN(ms) ? null : ms
+}
+
+function parseCompactDurationSec(text: string): number | null {
+  const cleaned = text.trim()
+  if (!/^(?:\d+d\s*)?(?:\d+h\s*)?(?:\d+m\s*)?(?:\d+s)?$/.test(cleaned)) return null
+  let total = 0
+  let matched = false
+  const d = cleaned.match(/(\d+)d/)
+  const h = cleaned.match(/(\d+)h/)
+  const m = cleaned.match(/(\d+)m/)
+  const s = cleaned.match(/(\d+)s/)
+  if (d) { total += Number(d[1]) * 86400; matched = true }
+  if (h) { total += Number(h[1]) * 3600; matched = true }
+  if (m) { total += Number(m[1]) * 60; matched = true }
+  if (s) { total += Number(s[1]); matched = true }
+  return matched ? total : null
+}
+
+function extractSortableValue(
+  cell: { text?: string; raw?: string | number | null } | undefined,
+  colType?: string
+): { empty: boolean; num: number | null; str: string } {
+  const text = String(cell?.text ?? "").trim()
+  if (!text || text === "—" || text === "-") {
+    return { empty: true, num: null, str: "" }
+  }
+  if (typeof cell?.raw === "number" && Number.isFinite(cell.raw)) {
+    return { empty: false, num: cell.raw, str: text }
+  }
+  if (colType === "datetime") {
+    const dt = parseBrDateTimeMs(text)
+    if (dt !== null) return { empty: false, num: dt, str: text }
+  }
+  const dur = parseCompactDurationSec(text)
+  if (dur !== null) return { empty: false, num: dur, str: text }
+
+  if (
+    colType === "currency" ||
+    colType === "percent" ||
+    /^-?(?:R\$\s*)?\d{1,3}(?:\.\d{3})*(?:,\d+)?%?$/.test(text) ||
+    /^-?\d+(?:[.,]\d+)?%?$/.test(text)
+  ) {
+    const normalized = text
+      .replace(/R\$/g, "")
+      .replace(/%/g, "")
+      .replace(/\s+/g, "")
+      .replace(/\./g, "")
+      .replace(",", ".")
+    const parsed = Number(normalized)
+    if (Number.isFinite(parsed)) {
+      return { empty: false, num: parsed, str: text }
+    }
+  }
+  return { empty: false, num: null, str: text }
 }
 
 interface ReportQueryParams {
@@ -164,9 +248,18 @@ export default function ReportsPage() {
   )
   const requestSeqRef = useRef<number>(0)
 
-  // Pagination
+  // Pagination & Smart Table Sorting
   const [currentPage, setCurrentPage] = useState<number>(1)
   const [pageSize, setPageSize] = useState<number>(25)
+  const [tableSort, setTableSort] = useState<SortState<string> | null>(null)
+
+  const handleAnalyticalSort = useCallback(
+    (key: string, defaultDir: SortDirection = "desc") => {
+      setTableSort((prev) => toggleSortState(prev, key, defaultDir))
+      setCurrentPage(1)
+    },
+    []
+  )
 
   const reportDefinitions = useMemo(
     () => getAnalyticalReportDefinitions(effectiveSegment),
@@ -296,6 +389,7 @@ export default function ReportsPage() {
       setOperatorId("all")
       setChannelFilter("all")
       setSearchQuery("")
+      setTableSort(null)
       void runReportQuery({
         reportId: id,
         startDate: today,
@@ -312,6 +406,7 @@ export default function ReportsPage() {
     (nextId: AnalyticalReportId) => {
       setActiveReportId(nextId)
       setSearchQuery("")
+      setTableSort(null)
       const nextParams: ReportQueryParams = {
         reportId: nextId,
         startDate,
@@ -351,19 +446,40 @@ export default function ReportsPage() {
     [activeReportId, startDate, endDate, campaignId, operatorId, channelFilter, runReportQuery]
   )
 
-  // Client-side search across all cells of the active report
+  // Client-side search + smart column sorting across all cells of the active report
   const filteredRows = useMemo(() => {
     if (!reportData) return []
     const q = searchQuery.trim().toLowerCase()
-    if (!q) return reportData.rows
-    return reportData.rows.filter((row) =>
-      Object.values(row.cells).some((cell) =>
-        String(cell?.text ?? "")
-          .toLowerCase()
-          .includes(q)
-      )
-    )
-  }, [reportData, searchQuery])
+    const base = !q
+      ? [...reportData.rows]
+      : reportData.rows.filter((row) =>
+          Object.values(row.cells).some((cell) =>
+            String(cell?.text ?? "")
+              .toLowerCase()
+              .includes(q)
+          )
+        )
+
+    if (!tableSort || !activeDefinition) return base
+
+    const col = activeDefinition.columns.find((c) => c.key === tableSort.key)
+    const dir = tableSort.direction === "asc" ? 1 : -1
+
+    base.sort((rowA, rowB) => {
+      const valA = extractSortableValue(rowA.cells[tableSort.key], col?.type)
+      const valB = extractSortableValue(rowB.cells[tableSort.key], col?.type)
+      // Always keep empty ("—") cells at the bottom
+      if (valA.empty && valB.empty) return 0
+      if (valA.empty) return 1
+      if (valB.empty) return -1
+      if (valA.num !== null && valB.num !== null) {
+        return (valA.num - valB.num) * dir
+      }
+      return valA.str.localeCompare(valB.str, "pt-BR", { numeric: true }) * dir
+    })
+
+    return base
+  }, [reportData, searchQuery, tableSort, activeDefinition])
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize))
   const paginatedRows = useMemo(() => {
@@ -892,21 +1008,50 @@ export default function ReportsPage() {
                 <table className="w-full border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                      {activeDefinition.columns.map((col) => (
-                        <th
-                          key={col.key}
-                          className={cn(
-                            "whitespace-nowrap px-4 py-3",
-                            col.align === "right"
-                              ? "text-right"
-                              : col.align === "center"
-                                ? "text-center"
-                                : "text-left"
-                          )}
-                        >
-                          {col.label}
-                        </th>
-                      ))}
+                      {activeDefinition.columns.map((col) => {
+                        const align =
+                          col.align === "right"
+                            ? "right"
+                            : col.align === "center"
+                              ? "center"
+                              : "left"
+                        if (!isAnalyticalColumnSortable(col)) {
+                          return (
+                            <th
+                              key={col.key}
+                              className={cn(
+                                "whitespace-nowrap px-4 py-3",
+                                align === "right"
+                                  ? "text-right"
+                                  : align === "center"
+                                    ? "text-center"
+                                    : "text-left"
+                              )}
+                            >
+                              {col.label}
+                            </th>
+                          )
+                        }
+                        const defaultDir: SortDirection =
+                          col.type === "datetime" ||
+                          col.type === "currency" ||
+                          col.type === "percent" ||
+                          align === "right"
+                            ? "desc"
+                            : "asc"
+                        return (
+                          <SortableHeader
+                            key={col.key}
+                            label={col.label}
+                            sortKey={col.key}
+                            activeSort={tableSort}
+                            onSort={handleAnalyticalSort}
+                            defaultDirection={defaultDir}
+                            align={align}
+                            className="whitespace-nowrap px-4 py-3"
+                          />
+                        )
+                      })}
                       <th className="whitespace-nowrap px-4 py-3 text-right">
                         Auditoria
                       </th>

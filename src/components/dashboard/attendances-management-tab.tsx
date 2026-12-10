@@ -30,6 +30,12 @@ import {
   Check,
   X,
 } from "lucide-react";
+import {
+  SortableHeader,
+  toggleSortState,
+  type SortDirection,
+  type SortState,
+} from "@/components/ui/sortable-header";
 import { cn } from "@/lib/utils";
 
 interface AttendancesManagementTabProps {
@@ -39,9 +45,27 @@ interface AttendancesManagementTabProps {
   mode?: "collection" | "sales";
 }
 
-type SortOption = "waiting_desc" | "sla_critical" | "duration_desc" | "client_asc";
+type SortOption =
+  | "sla_critical"
+  | "waiting_desc"
+  | "last_interaction_desc"
+  | "duration_desc"
+  | "client_asc";
+type AttendanceSortKey =
+  | "lastMessage"
+  | "client"
+  | "campaign"
+  | "operator"
+  | "stage"
+  | "sla"
+  | "duration";
 type SlaFilter = "all" | "critical" | "warning" | "good";
 type WaitingFilter = "all" | "operator" | "client";
+
+function slaUrgencyScore(row: AttendanceDetailRow): number {
+  if (row.waitingTarget !== "operator") return 0;
+  return row.slaStatus === "critical" ? 3 : row.slaStatus === "warning" ? 2 : 1;
+}
 
 const TRANSFER_REASONS = [
   "SLA excedido",
@@ -113,12 +137,50 @@ export function AttendancesManagementTab({
   }, [initialAttendances]);
 
   const [search, setSearch] = useState("");
-  const [sortBy, setSortBy] = useState<SortOption>("waiting_desc");
+  const [tableSort, setTableSort] = useState<SortState<AttendanceSortKey>>({
+    key: "sla",
+    direction: "desc",
+  });
   const [slaFilter, setSlaFilter] = useState<SlaFilter>("all");
   const [portfolioFilter, setPortfolioFilter] = useState("all");
   const [waitingFilter, setWaitingFilter] = useState<WaitingFilter>("all");
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 50;
+
+  const sortDropdownValue: SortOption | "custom" =
+    tableSort.key === "sla" && tableSort.direction === "desc"
+      ? "sla_critical"
+      : tableSort.key === "lastMessage" && tableSort.direction === "desc"
+        ? "last_interaction_desc"
+        : tableSort.key === "duration" && tableSort.direction === "desc"
+          ? "duration_desc"
+          : tableSort.key === "client" && tableSort.direction === "asc"
+            ? "client_asc"
+            : "custom";
+
+  const handlePresetSortChange = (preset: SortOption) => {
+    switch (preset) {
+      case "sla_critical":
+        setTableSort({ key: "sla", direction: "desc" });
+        break;
+      case "waiting_desc":
+        setTableSort({ key: "sla", direction: "desc" });
+        break;
+      case "last_interaction_desc":
+        setTableSort({ key: "lastMessage", direction: "desc" });
+        break;
+      case "duration_desc":
+        setTableSort({ key: "duration", direction: "desc" });
+        break;
+      case "client_asc":
+        setTableSort({ key: "client", direction: "asc" });
+        break;
+    }
+  };
+
+  const handleHeaderSort = (key: AttendanceSortKey, defaultDir: SortDirection = "desc") => {
+    setTableSort((prev) => toggleSortState(prev, key, defaultDir));
+  };
 
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [transferItem, setTransferItem] = useState<AttendanceDetailRow | null>(null);
@@ -164,28 +226,37 @@ export function AttendancesManagementTab({
     }
 
     result.sort((a, b) => {
-      switch (sortBy) {
-        case "waiting_desc":
-          return b.waitingMinutes - a.waitingMinutes;
-        case "sla_critical": {
-          const score = (row: AttendanceDetailRow) => {
-            if (row.waitingTarget !== "operator") return 0;
-            return row.slaStatus === "critical" ? 3 : row.slaStatus === "warning" ? 2 : 1;
-          };
-          const diff = score(b) - score(a);
-          return diff !== 0 ? diff : b.waitingMinutes - a.waitingMinutes;
+      const dir = tableSort.direction === "asc" ? 1 : -1;
+      switch (tableSort.key) {
+        case "lastMessage": {
+          const tsA = a.lastMessageTimestampMs ?? 0;
+          const tsB = b.lastMessageTimestampMs ?? 0;
+          return (tsA - tsB) * dir;
         }
-        case "duration_desc":
-          return b.totalDurationMinutes - a.totalDurationMinutes;
-        case "client_asc":
-          return a.clientName.localeCompare(b.clientName);
+        case "client":
+          return a.clientName.localeCompare(b.clientName, "pt-BR") * dir;
+        case "campaign":
+          return a.campaignName.localeCompare(b.campaignName, "pt-BR") * dir;
+        case "operator":
+          return (a.operatorName || "").localeCompare(b.operatorName || "", "pt-BR") * dir;
+        case "stage":
+          return (
+            a.negotiationStatusLabel.localeCompare(b.negotiationStatusLabel, "pt-BR") * dir
+          );
+        case "sla": {
+          const scoreDiff = slaUrgencyScore(a) - slaUrgencyScore(b);
+          if (scoreDiff !== 0) return scoreDiff * dir;
+          return (a.waitingMinutes - b.waitingMinutes) * dir;
+        }
+        case "duration":
+          return (a.totalDurationMinutes - b.totalDurationMinutes) * dir;
         default:
           return 0;
       }
     });
 
     return result;
-  }, [attendancesList, search, sortBy, slaFilter, portfolioFilter, waitingFilter]);
+  }, [attendancesList, search, tableSort, slaFilter, portfolioFilter, waitingFilter]);
 
   const totalPages = Math.max(1, Math.ceil(processed.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -196,7 +267,7 @@ export function AttendancesManagementTab({
 
   useEffect(() => {
     setPage(1);
-  }, [search, sortBy, slaFilter, portfolioFilter, waitingFilter, attendancesList.length]);
+  }, [search, tableSort, slaFilter, portfolioFilter, waitingFilter, attendancesList.length]);
 
   const stats = useMemo(() => {
     const total = attendancesList.length;
@@ -314,6 +385,7 @@ export function AttendancesManagementTab({
           })`,
           lastMessageSender: "agent",
           lastMessageAt: "Agora",
+          lastMessageTimestampMs: Date.now(),
         };
       })
     );
@@ -486,14 +558,21 @@ export function AttendancesManagementTab({
               Ordenar:
             </span>
             <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortOption)}
+              value={sortDropdownValue}
+              onChange={(e) => {
+                if (e.target.value !== "custom") {
+                  handlePresetSortChange(e.target.value as SortOption);
+                }
+              }}
               className="h-8 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-muted cursor-pointer transition-colors"
             >
-              <option value="waiting_desc">Maior tempo de espera</option>
               <option value="sla_critical">SLA mais crítico</option>
+              <option value="last_interaction_desc">Últ. interação (mais recente)</option>
               <option value="duration_desc">Maior duração total</option>
               <option value="client_asc">Cliente (A–Z)</option>
+              {sortDropdownValue === "custom" && (
+                <option value="custom">Personalizada (coluna)</option>
+              )}
             </select>
           </div>
 
@@ -582,18 +661,54 @@ export function AttendancesManagementTab({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2.5 pl-6 pr-3">Últ. Interação</th>
-                  <th className="px-3 py-2.5">
-                    {isSales ? "Lead / Cliente" : "Cliente"}
-                  </th>
-                  <th className="px-3 py-2.5">
-                    {isSales ? "Funil / Equipe" : "Carteira"}
-                  </th>
-                  <th className="px-3 py-2.5">
-                    {isSales ? "Consultor" : "Responsável"}
-                  </th>
-                  <th className="px-3 py-2.5">Etapa</th>
-                  <th className="px-3 py-2.5">SLA / Espera</th>
+                  <SortableHeader
+                    label="Últ. Interação"
+                    sortKey="lastMessage"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="desc"
+                    className="py-2.5 pl-6 pr-3"
+                  />
+                  <SortableHeader
+                    label={isSales ? "Lead / Cliente" : "Cliente"}
+                    sortKey="client"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="asc"
+                    className="px-3 py-2.5"
+                  />
+                  <SortableHeader
+                    label={isSales ? "Funil / Equipe" : "Carteira"}
+                    sortKey="campaign"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="asc"
+                    className="px-3 py-2.5"
+                  />
+                  <SortableHeader
+                    label={isSales ? "Consultor" : "Responsável"}
+                    sortKey="operator"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="asc"
+                    className="px-3 py-2.5"
+                  />
+                  <SortableHeader
+                    label="Etapa"
+                    sortKey="stage"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="asc"
+                    className="px-3 py-2.5"
+                  />
+                  <SortableHeader
+                    label="SLA / Espera"
+                    sortKey="sla"
+                    activeSort={tableSort}
+                    onSort={handleHeaderSort}
+                    defaultDirection="desc"
+                    className="px-3 py-2.5"
+                  />
                   <th className="px-3 py-2.5">Última Mensagem</th>
                   <th className="py-2.5 pl-3 pr-6 text-right">Ações</th>
                 </tr>
