@@ -693,6 +693,8 @@ export function WhatsAppConfig() {
                 <div className="relative">
                   <Input
                     id="wa-token"
+                    name="meta-access-token"
+                    autoComplete="new-password"
                     type={showToken ? 'text' : 'password'}
                     placeholder="EAAL..."
                     value={accessToken}
@@ -720,6 +722,8 @@ export function WhatsAppConfig() {
                   </Label>
                   <Input
                     id="wa-verify"
+                    name="meta-verify-token"
+                    autoComplete="off"
                     placeholder="Mesmo Verify Token do App da Meta"
                     value={verifyToken}
                     onChange={(e) => setVerifyToken(e.target.value)}
@@ -732,6 +736,8 @@ export function WhatsAppConfig() {
                   </Label>
                   <Input
                     id="wa-pin"
+                    name="meta-registration-pin"
+                    autoComplete="off"
                     placeholder="Ex: 123456 (opcional se já Registered)"
                     value={pin}
                     maxLength={6}

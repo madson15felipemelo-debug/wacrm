@@ -149,7 +149,14 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: creds.error }, { status: creds.status });
     }
 
-    const { supabase, accountId, phoneNumberId, wabaId, accessToken } = creds;
+    const {
+      supabase,
+      accountId,
+      configId: resolvedConfigId,
+      phoneNumberId,
+      wabaId,
+      accessToken,
+    } = creds;
 
     const nowMs = Date.now();
     const iso24hAgo = new Date(nowMs - 24 * 3600 * 1000).toISOString();
@@ -191,14 +198,22 @@ export async function GET(request: Request) {
           : Promise.resolve(null),
         supabase
           .from('broadcast_recipients')
-          .select('id, status, broadcasts!inner(account_id)', { count: 'exact', head: true })
+          .select('id, status, broadcasts!inner(account_id, whatsapp_config_id)', {
+            count: 'exact',
+            head: true,
+          })
           .eq('broadcasts.account_id', accountId)
+          .eq('broadcasts.whatsapp_config_id', resolvedConfigId)
           .in('status', ['sent', 'delivered', 'read', 'replied'])
           .gte('sent_at', iso24hAgo),
         supabase
           .from('broadcast_recipients')
-          .select('id, status, broadcasts!inner(account_id)', { count: 'exact', head: true })
+          .select('id, status, broadcasts!inner(account_id, whatsapp_config_id)', {
+            count: 'exact',
+            head: true,
+          })
           .eq('broadcasts.account_id', accountId)
+          .eq('broadcasts.whatsapp_config_id', resolvedConfigId)
           .in('status', ['sent', 'delivered', 'read', 'replied'])
           .gte('sent_at', iso7dAgo),
       ]);
