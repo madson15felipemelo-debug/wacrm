@@ -77,14 +77,14 @@ export function ScheduledAgreementsTab({
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <th className="py-2.5 pl-6 pr-3">
-                  {isSales ? "Funil / Equipe" : "Carteira"}
-                </th>
-                <th className="px-3 py-2.5">Data Prevista</th>
+                <th className="py-2.5 pl-6 pr-3">Data Prevista</th>
                 <th className="px-3 py-2.5">
                   {isSales ? "Lead / Cliente" : "Cliente"}
                 </th>
                 <th className="px-3 py-2.5">Telefone</th>
+                <th className="px-3 py-2.5">
+                  {isSales ? "Funil / Equipe" : "Carteira"}
+                </th>
                 <th className="px-3 py-2.5">
                   {isSales ? "Consultor" : "Operador"}
                 </th>
@@ -109,11 +109,7 @@ export function ScheduledAgreementsTab({
               ) : (
                 filtered.map((item) => (
                   <tr key={item.id} className="transition-colors hover:bg-muted/30">
-                    <td className="py-3 pl-6 pr-3 font-medium text-foreground">
-                      {item.campaignName}
-                    </td>
-
-                    <td className="px-3 py-3">
+                    <td className="py-3 pl-6 pr-3 whitespace-nowrap">
                       <div className="flex items-center gap-1.5 font-mono text-foreground">
                         <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                         <span>{item.scheduledDate}</span>
@@ -126,6 +122,10 @@ export function ScheduledAgreementsTab({
 
                     <td className="px-3 py-3 font-mono text-muted-foreground">
                       {item.contactPhone}
+                    </td>
+
+                    <td className="px-3 py-3 font-medium text-foreground">
+                      {item.campaignName}
                     </td>
 
                     <td className="px-3 py-3">

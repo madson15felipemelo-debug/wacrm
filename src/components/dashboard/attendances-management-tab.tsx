@@ -148,7 +148,9 @@ export function AttendancesManagementTab({
     }
 
     if (slaFilter !== "all") {
-      result = result.filter((a) => a.slaStatus === slaFilter);
+      result = result.filter(
+        (a) => a.waitingTarget === "operator" && a.slaStatus === slaFilter,
+      );
     }
 
     if (portfolioFilter !== "all") {
@@ -164,9 +166,11 @@ export function AttendancesManagementTab({
         case "waiting_desc":
           return b.waitingMinutes - a.waitingMinutes;
         case "sla_critical": {
-          const score = (s: AttendanceDetailRow["slaStatus"]) =>
-            s === "critical" ? 3 : s === "warning" ? 2 : 1;
-          const diff = score(b.slaStatus) - score(a.slaStatus);
+          const score = (row: AttendanceDetailRow) => {
+            if (row.waitingTarget !== "operator") return 0;
+            return row.slaStatus === "critical" ? 3 : row.slaStatus === "warning" ? 2 : 1;
+          };
+          const diff = score(b) - score(a);
           return diff !== 0 ? diff : b.waitingMinutes - a.waitingMinutes;
         }
         case "duration_desc":
@@ -183,7 +187,9 @@ export function AttendancesManagementTab({
 
   const stats = useMemo(() => {
     const total = attendancesList.length;
-    const critical = attendancesList.filter((a) => a.slaStatus === "critical").length;
+    const critical = attendancesList.filter(
+      (a) => a.waitingTarget === "operator" && a.slaStatus === "critical",
+    ).length;
     const waitingOperator = attendancesList.filter((a) => a.waitingTarget === "operator").length;
     const waitingClient = attendancesList.filter((a) => a.waitingTarget === "client").length;
     const maxWaitMinutes = Math.max(...attendancesList.map((a) => a.waitingMinutes), 0);
@@ -314,12 +320,19 @@ export function AttendancesManagementTab({
     waitingTarget: AttendanceDetailRow["waitingTarget"],
   ) => {
     const duration = formatDurationCompact(minutes);
-    const waitingLabel =
-      waitingTarget === "operator"
-        ? isSales
-          ? "Aguard. Consultor"
-          : "Aguard. Operador"
-        : "Aguard. Cliente";
+
+    // Semáforo inteligente: só marca Crítico/Alerta/No prazo quando o cliente
+    // está aguardando a equipe. Quando a vez é do cliente, exibe estado neutro.
+    if (waitingTarget === "client") {
+      return (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted/50 px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
+          <span>Sem retorno</span>
+          <span className="opacity-45">·</span>
+          <span className="font-semibold text-foreground/80">{duration}</span>
+        </span>
+      );
+    }
 
     const pillConfig =
       status === "critical"
@@ -341,22 +354,17 @@ export function AttendancesManagementTab({
             };
 
     return (
-      <div className="flex flex-col items-start gap-1">
-        <span
-          className={cn(
-            "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium",
-            pillConfig.pillClass,
-          )}
-        >
-          <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", pillConfig.dotClass)} />
-          <span>{pillConfig.label}</span>
-          <span className="opacity-45">·</span>
-          <span className="font-semibold">{duration}</span>
-        </span>
-        <span className="pl-0.5 text-[10px] text-muted-foreground">
-          {waitingLabel}
-        </span>
-      </div>
+      <span
+        className={cn(
+          "inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium",
+          pillConfig.pillClass,
+        )}
+      >
+        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", pillConfig.dotClass)} />
+        <span>{pillConfig.label}</span>
+        <span className="opacity-45">·</span>
+        <span className="font-semibold">{duration}</span>
+      </span>
     );
   };
 
@@ -562,18 +570,18 @@ export function AttendancesManagementTab({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2.5 pl-6 pr-3">SLA / Espera</th>
-                  <th className="px-3 py-2.5">
-                    {isSales ? "Funil / Equipe" : "Carteira"}
-                  </th>
+                  <th className="py-2.5 pl-6 pr-3">Últ. Interação</th>
                   <th className="px-3 py-2.5">
                     {isSales ? "Lead / Cliente" : "Cliente"}
+                  </th>
+                  <th className="px-3 py-2.5">
+                    {isSales ? "Funil / Equipe" : "Carteira"}
                   </th>
                   <th className="px-3 py-2.5">
                     {isSales ? "Consultor" : "Responsável"}
                   </th>
                   <th className="px-3 py-2.5">Etapa</th>
-                  <th className="px-3 py-2.5 text-center">Duração</th>
+                  <th className="px-3 py-2.5">SLA / Espera</th>
                   <th className="px-3 py-2.5">Última Mensagem</th>
                   <th className="py-2.5 pl-3 pr-6 text-right">Ações</th>
                 </tr>
@@ -597,12 +605,15 @@ export function AttendancesManagementTab({
                       key={item.id}
                       className="transition-colors hover:bg-muted/30"
                     >
-                      <td className="py-3 pl-6 pr-3">
-                        {getSlaWaitCell(item.slaStatus, item.waitingMinutes, item.waitingTarget)}
-                      </td>
-
-                      <td className="px-3 py-3">
-                        <span className="font-medium text-foreground font-mono">{item.campaignName}</span>
+                      <td className="py-3 pl-6 pr-3 whitespace-nowrap">
+                        <div className="flex flex-col">
+                          <span className="font-mono text-xs font-medium text-foreground">
+                            {item.lastMessageAt}
+                          </span>
+                          <span className="text-[10px] font-mono text-muted-foreground">
+                            Aberto há {formatDurationCompact(item.totalDurationMinutes)}
+                          </span>
+                        </div>
                       </td>
 
                       <td className="px-3 py-3">
@@ -614,6 +625,10 @@ export function AttendancesManagementTab({
                             <span>{item.phone}</span>
                           </div>
                         </div>
+                      </td>
+
+                      <td className="px-3 py-3">
+                        <span className="font-medium text-foreground font-mono">{item.campaignName}</span>
                       </td>
 
                       <td className="px-3 py-3">
@@ -639,20 +654,17 @@ export function AttendancesManagementTab({
                         {getStatusPill(item.negotiationStatus, item.negotiationStatusLabel)}
                       </td>
 
-                      <td className="px-3 py-3 text-center font-mono whitespace-nowrap text-muted-foreground">
-                        {formatDurationCompact(item.totalDurationMinutes)}
+                      <td className="px-3 py-3">
+                        {getSlaWaitCell(item.slaStatus, item.waitingMinutes, item.waitingTarget)}
                       </td>
 
-                      <td className="px-3 py-3 max-w-[220px]">
+                      <td className="px-3 py-3 max-w-[240px]">
                         <p className="text-[11px] text-muted-foreground truncate" title={item.lastMessageSnippet}>
                           <span className="font-medium text-foreground">
                             {item.lastMessageSender === "client" ? "Cliente: " : "Equipe: "}
                           </span>
                           {item.lastMessageSnippet}
                         </p>
-                        <span className="text-[10px] font-mono text-muted-foreground">
-                          {item.lastMessageAt}
-                        </span>
                       </td>
 
                       <td className="py-3 pl-3 pr-6 text-right">

@@ -7,6 +7,7 @@ import type {
   LiveQueueItem,
   LiveHumanAttendance,
 } from "@/lib/dashboard/operational-queries";
+import { formatDurationCompact } from "./attendances-management-tab";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -42,6 +43,39 @@ export function LiveMonitorTab({
   const isSales = mode === "sales";
   const router = useRouter();
   const [activeSubView, setActiveSubView] = useState<"queue" | "human">("queue");
+
+  const getSlaWaitBadge = (status: "good" | "warning" | "critical", waitingSeconds: number) => {
+    const duration = formatDurationCompact(Math.round(waitingSeconds / 60));
+    switch (status) {
+      case "good":
+        return (
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+            <span>No prazo</span>
+            <span className="opacity-45">·</span>
+            <span className="font-semibold">{duration}</span>
+          </span>
+        );
+      case "warning":
+        return (
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-amber-600 dark:text-amber-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+            <span>Alerta</span>
+            <span className="opacity-45">·</span>
+            <span className="font-semibold">{duration}</span>
+          </span>
+        );
+      case "critical":
+        return (
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-rose-500/20 bg-rose-500/10 px-2 py-0.5 font-mono text-[11px] font-medium text-rose-600 dark:text-rose-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+            <span>Crítico</span>
+            <span className="opacity-45">·</span>
+            <span className="font-semibold">{duration}</span>
+          </span>
+        );
+    }
+  };
 
   const getSlaBadge = (status: "good" | "warning" | "critical") => {
     switch (status) {
@@ -267,11 +301,13 @@ export function LiveMonitorTab({
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2.5 pl-6 pr-3">SLA</th>
-                    <th className="px-3 py-2.5">Carteira</th>
-                    <th className="px-3 py-2.5">Cliente</th>
-                    <th className="px-3 py-2.5">Telefone</th>
-                    <th className="px-3 py-2.5 text-center">Espera</th>
+                    <th className="py-2.5 pl-6 pr-3">SLA / Espera</th>
+                    <th className="px-3 py-2.5">
+                      {isSales ? "Lead / Cliente" : "Cliente"}
+                    </th>
+                    <th className="px-3 py-2.5">
+                      {isSales ? "Funil / Equipe" : "Carteira"}
+                    </th>
                     <th className="px-3 py-2.5 text-center">Etapa</th>
                     <th className="px-3 py-2.5 text-center">Prioridade</th>
                     <th className="py-2.5 pl-3 pr-6 text-right">Ação</th>
@@ -280,40 +316,40 @@ export function LiveMonitorTab({
                 <tbody className="divide-y divide-border/60">
                   {loading ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
+                      <td colSpan={6} className="py-8 text-center text-xs text-muted-foreground">
                         Carregando fila...
                       </td>
                     </tr>
                   ) : liveQueue.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-xs text-muted-foreground">
+                      <td colSpan={6} className="py-8 text-center text-xs text-muted-foreground">
                         Nenhuma conversa aguardando na fila no momento.
                       </td>
                     </tr>
                   ) : (
                     liveQueue.map((item) => (
                       <tr key={item.id} className="transition-colors hover:bg-muted/30">
-                        <td className="py-3 pl-6 pr-3">{getSlaBadge(item.slaStatus)}</td>
-
-                        <td className="px-3 py-3 font-medium text-foreground">
-                          {item.campaignName}
+                        <td className="py-3 pl-6 pr-3">
+                          {getSlaWaitBadge(item.slaStatus, item.waitingSeconds)}
                         </td>
 
                         <td className="px-3 py-3">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-medium text-foreground">{item.clientName}</span>
-                            {item.cpf && (
-                              <span className="text-[10px] font-mono text-muted-foreground">
-                                ({item.cpf})
-                              </span>
-                            )}
+                          <div>
+                            <p className="font-medium text-foreground">{item.clientName}</p>
+                            <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                              {item.cpf && (
+                                <>
+                                  <span>{item.cpf}</span>
+                                  <span>·</span>
+                                </>
+                              )}
+                              <span>{item.contactPhone}</span>
+                            </div>
                           </div>
                         </td>
 
-                        <td className="px-3 py-3 font-mono text-muted-foreground">{item.contactPhone}</td>
-
-                        <td className="px-3 py-3 text-center font-mono font-medium text-foreground">
-                          {item.waitingTime}
+                        <td className="px-3 py-3 font-medium text-foreground">
+                          {item.campaignName}
                         </td>
 
                         <td className="px-3 py-3 text-center">
@@ -353,13 +389,19 @@ export function LiveMonitorTab({
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                    <th className="py-2.5 pl-6 pr-3">SLA</th>
-                    <th className="px-3 py-2.5">Carteira</th>
-                    <th className="px-3 py-2.5">Operador</th>
-                    <th className="px-3 py-2.5">Cliente</th>
-                    <th className="px-3 py-2.5 text-center">Início</th>
+                    <th className="py-2.5 pl-6 pr-3">Início</th>
+                    <th className="px-3 py-2.5">
+                      {isSales ? "Lead / Cliente" : "Cliente"}
+                    </th>
+                    <th className="px-3 py-2.5">
+                      {isSales ? "Funil / Equipe" : "Carteira"}
+                    </th>
+                    <th className="px-3 py-2.5">
+                      {isSales ? "Consultor" : "Operador"}
+                    </th>
                     <th className="px-3 py-2.5 text-center">Última Interação</th>
                     <th className="px-3 py-2.5">Status</th>
+                    <th className="px-3 py-2.5">SLA</th>
                     <th className="py-2.5 pl-3 pr-6 text-right">Ação</th>
                   </tr>
                 </thead>
@@ -379,7 +421,14 @@ export function LiveMonitorTab({
                   ) : (
                     liveHuman.map((att) => (
                       <tr key={att.id} className="transition-colors hover:bg-muted/30">
-                        <td className="py-3 pl-6 pr-3">{getSlaBadge(att.slaStatus)}</td>
+                        <td className="py-3 pl-6 pr-3 whitespace-nowrap font-mono font-medium text-foreground">
+                          {att.startedAt}
+                        </td>
+
+                        <td className="px-3 py-3 font-medium text-foreground">
+                          {att.clientName}
+                          <p className="text-[10px] font-mono text-muted-foreground">{att.contactPhone}</p>
+                        </td>
 
                         <td className="px-3 py-3 font-medium text-foreground">{att.campaignName}</td>
 
@@ -395,15 +444,6 @@ export function LiveMonitorTab({
                           </div>
                         </td>
 
-                        <td className="px-3 py-3 font-medium text-foreground">
-                          {att.clientName}
-                          <p className="text-[10px] font-mono text-muted-foreground">{att.contactPhone}</p>
-                        </td>
-
-                        <td className="px-3 py-3 text-center font-mono text-muted-foreground">
-                          {att.startedAt}
-                        </td>
-
                         <td className="px-3 py-3 text-center">
                           <span className="font-mono text-[11px] text-muted-foreground">
                             {att.lastInteraction === "client" ? "Cliente " : "Operador "}
@@ -416,6 +456,8 @@ export function LiveMonitorTab({
                             {att.statusTabulation}
                           </Badge>
                         </td>
+
+                        <td className="px-3 py-3">{getSlaBadge(att.slaStatus)}</td>
 
                         <td className="py-3 pl-3 pr-6 text-right">
                           <Button

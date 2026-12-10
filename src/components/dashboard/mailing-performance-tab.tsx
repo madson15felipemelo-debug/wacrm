@@ -70,29 +70,29 @@ export function MailingPerformanceTab({
   const handleExportCsv = () => {
     if (filtered.length === 0) return;
     const headers = [
+      "Data",
       "Lote",
       "Modelo/Carteira",
-      "Data",
+      "Status",
       "Enviadas",
       "Invalidos",
       "Entregues",
       "Respostas",
       "Transbordo",
       "Acordos",
-      "Status",
       "Conversao (%)",
     ];
     const rows = filtered.map((m) => [
+      m.date,
       `"${m.name.replace(/"/g, '""')}"`,
       `"${m.campaignName.replace(/"/g, '""')}"`,
-      m.date,
+      m.status,
       m.sentCount,
       m.invalidCount,
       m.deliveredCount,
       m.repliedCount,
       m.transferredToHumanCount,
       m.agreementsCount,
-      m.status,
       m.conversionRate,
     ]);
     const csvContent = [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
@@ -254,9 +254,10 @@ export function MailingPerformanceTab({
             <table className="w-full text-left text-xs">
               <thead>
                 <tr className="border-b border-border bg-muted/30 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  <th className="py-2.5 pl-6 pr-3">Lote</th>
+                  <th className="py-2.5 pl-6 pr-3">Data</th>
+                  <th className="px-3 py-2.5">Lote</th>
                   <th className="px-3 py-2.5">Template</th>
-                  <th className="px-3 py-2.5 text-center">Data</th>
+                  <th className="px-3 py-2.5 text-center">Status</th>
                   <th className="px-3 py-2.5 text-center">Enviadas</th>
                   <th className="px-3 py-2.5 text-center">Inválidos</th>
                   <th className="px-3 py-2.5 text-center">Respostas</th>
@@ -264,7 +265,6 @@ export function MailingPerformanceTab({
                   <th className="px-3 py-2.5 text-center font-semibold text-emerald-500">
                     {isSales ? "Fechamentos" : "Acordos"}
                   </th>
-                  <th className="px-3 py-2.5 text-center">Status</th>
                   <th className="py-2.5 pl-3 pr-6 text-right">Conversão</th>
                 </tr>
               </thead>
@@ -284,7 +284,11 @@ export function MailingPerformanceTab({
                 ) : (
                   filtered.map((m) => (
                     <tr key={m.id} className="transition-colors hover:bg-muted/30">
-                      <td className="py-3 pl-6 pr-3">
+                      <td className="py-3 pl-6 pr-3 whitespace-nowrap font-mono text-muted-foreground">
+                        {m.date}
+                      </td>
+
+                      <td className="px-3 py-3">
                         <div className="font-medium text-foreground font-mono">{m.name}</div>
                       </td>
 
@@ -292,9 +296,7 @@ export function MailingPerformanceTab({
                         {m.campaignName}
                       </td>
 
-                      <td className="px-3 py-3 text-center font-mono text-muted-foreground">
-                        {m.date}
-                      </td>
+                      <td className="px-3 py-3 text-center">{getStatusBadge(m.status)}</td>
 
                       <td className="px-3 py-3 text-center font-mono font-medium text-foreground">
                         {m.sentCount}
@@ -318,8 +320,6 @@ export function MailingPerformanceTab({
                       <td className="px-3 py-3 text-center font-mono font-semibold text-emerald-500">
                         {m.agreementsCount}
                       </td>
-
-                      <td className="px-3 py-3 text-center">{getStatusBadge(m.status)}</td>
 
                       <td className="py-3 pl-3 pr-6 text-right font-mono font-medium text-foreground">
                         {m.conversionRate}%
