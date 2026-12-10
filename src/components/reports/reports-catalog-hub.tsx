@@ -22,6 +22,7 @@ import {
   Sparkles,
   Tag,
   Timer,
+  TrendingDown,
   Zap,
   type LucideIcon,
 } from "lucide-react"
@@ -38,6 +39,7 @@ const REPORT_ICONS: Record<AnalyticalReportId, LucideIcon> = {
   disparos_analitico: Radio,
   lotes_disparos_periodo: Layers,
   higienizacao_bloqueios_falhas: ShieldAlert,
+  rastreamento_abandono: TrendingDown,
   atendimentos_detalhado: MessageSquareText,
   tempos_sla_operador: Clock,
   auditoria_distribuicao_filas: GitFork,
@@ -52,6 +54,7 @@ const REPORT_HIGHLIGHTS: Partial<Record<AnalyticalReportId, string[]>> = {
   disparos_analitico: ["CPF / CNPJ", "Cliques na URL", "1ª Resposta", "Status Meta"],
   lotes_disparos_periodo: ["Taxa de Entrega", "Respostas", "Falhas"],
   higienizacao_bloqueios_falhas: ["Opt-outs", "Erros Meta", "Terceiros"],
+  rastreamento_abandono: ["Onde Parou", "Gatilho da Msg", "Resgate 24h", "CPF / CNPJ"],
   atendimentos_detalhado: ["TME & TMR", "TMA", "Tabulação"],
   tempos_sla_operador: ["SLA <5m", "Produção", "Acordos"],
   auditoria_distribuicao_filas: ["Triagem CPF", "Estratégia", "Filas"],
@@ -140,7 +143,7 @@ export function ReportsCatalogHub({
             type="text"
             value={catalogSearch}
             onChange={(e) => setCatalogSearch(e.target.value)}
-            placeholder="Buscar relatório... (ex: disparos, CPF, SLA, cliques, agendamentos)"
+            placeholder="Buscar relatório... (ex: abandono, disparos, CPF, SLA, cliques)"
             className="h-9 w-full rounded-lg border border-border bg-background pr-3 pl-9 text-xs text-foreground placeholder:text-muted-foreground transition-colors focus:border-primary focus:outline-none"
           />
         </div>

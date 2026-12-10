@@ -35,6 +35,7 @@ import {
   MessagesSquare,
   Play,
   RefreshCw,
+  TrendingDown,
   TrendingUp,
 } from "lucide-react"
 
@@ -1013,6 +1014,117 @@ export function ExecutiveReportsView({
                   )
                 })}
           </div>
+        </div>
+      </div>
+
+      {/* ================= BLOCO 2C: MAPA DE ABANDONO (ONDE OS DEVEDORES ESTÃO PARANDO) ================= */}
+      <div
+        className={cn(
+          "overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-opacity",
+          loading && data && "opacity-70"
+        )}
+      >
+        <div className="flex flex-col gap-2 border-b border-border bg-muted/20 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <TrendingDown className="h-4 w-4 text-rose-500" />
+              <h2 className="text-sm font-bold text-foreground">
+                {isSales
+                  ? "Mapa de Abandono — Onde os Leads Estão Parando de Responder"
+                  : "Mapa de Abandono — Onde os Devedores Estão Parando de Responder"}
+              </h2>
+            </div>
+            <p className="mt-0.5 text-xs text-muted-foreground">
+              Classificação automática do ponto exato de parada (fila, triagem/CPF, proposta/valores, 1ª abordagem ou recusa) e volume ainda resgatável na janela gratuita de 24h.
+            </p>
+          </div>
+          {!showSkeleton && data && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+              <span className="rounded-md border border-border bg-background px-2.5 py-1 font-semibold text-foreground">
+                {formatInt(data.dropoffTotalCount)} parados
+              </span>
+              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 font-semibold text-emerald-700 dark:text-emerald-300">
+                {formatInt(data.dropoffRescuable24hTotal)} resgatáveis 24h
+              </span>
+            </div>
+          )}
+        </div>
+
+        <div className="p-5">
+          {showSkeleton ? (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 animate-pulse">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="space-y-2 rounded-lg border border-border/70 p-3.5">
+                  <div className="h-4 w-48 rounded bg-muted/60" />
+                  <div className="h-2 w-full rounded-full bg-muted/50" />
+                  <div className="h-3 w-56 rounded bg-muted/40" />
+                </div>
+              ))}
+            </div>
+          ) : (data?.dropoffBreakdown ?? []).length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              Nenhum ponto de abandono detectado nas conversas do período selecionado.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {(data?.dropoffBreakdown ?? []).map((dr) => {
+                const barWidth = Math.max(3, Math.min(100, dr.sharePercent))
+                const barToneClass =
+                  dr.tone === "danger"
+                    ? "bg-rose-500"
+                    : dr.tone === "warning"
+                      ? "bg-amber-500"
+                      : dr.tone === "primary"
+                        ? "bg-primary"
+                        : dr.tone === "info"
+                          ? "bg-sky-500"
+                          : "bg-muted-foreground/60"
+                return (
+                  <div
+                    key={dr.stageKey}
+                    className="flex flex-col justify-between rounded-xl border border-border/80 bg-background/60 p-3.5 transition-colors hover:border-border"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <span
+                          className={cn(
+                            "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold",
+                            BADGE_TONE_CLASSES[dr.tone]
+                          )}
+                        >
+                          {isSales ? dr.salesLabel : dr.label}
+                        </span>
+                        <div className="flex shrink-0 items-baseline gap-1.5 font-mono tabular-nums">
+                          <span className="text-sm font-bold text-foreground">
+                            {formatInt(dr.count)}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            ({formatPct(dr.sharePercent)})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className={cn("h-full rounded-full transition-all duration-300", barToneClass)}
+                          style={{ width: `${barWidth}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <span className="text-muted-foreground">{dr.reasonHint}</span>
+                      {dr.rescuable24hCount > 0 && (
+                        <span className="shrink-0 font-mono font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                          {formatInt(dr.rescuable24hCount)} na janela 24h
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
         </div>
       </div>
 

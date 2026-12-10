@@ -1,9 +1,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { formatSeconds } from '@/lib/dashboard/operational-queries'
 import { fetchAllRows, fetchByIdsInChunks } from '@/lib/supabase/fetch-all'
+import {
+  classifyDropoff,
+  evaluateRescueWindow24h,
+  type DropoffStageKey,
+} from './dropoff-classifier'
 
 export type AnalyticalReportId =
   | 'relatorio_completo_detalhado'
+  | 'rastreamento_abandono'
   | 'atendimentos_detalhado'
   | 'tempos_sla_operador'
   | 'atuacao_robo_ia_humano'
@@ -171,6 +177,27 @@ export const ANALYTICAL_REPORT_DEFINITIONS: AnalyticalReportDefinition[] = [
       { key: 'hygieneStatus', label: 'Higienização / Bloqueio', type: 'badge', align: 'center' },
       { key: 'hygieneDetail', label: 'Motivo Opt-out / Erro Meta / Terceiro', type: 'text' },
       { key: 'lastMessagePreview', label: 'Última Mensagem', type: 'text' },
+    ],
+  },
+  {
+    id: 'rastreamento_abandono',
+    label: 'Rastreamento de Abandono — Onde o Devedor Parou',
+    category: 'atendimento',
+    categoryLabel: 'Atendimento, Tempos & Operadores',
+    description:
+      'Diagnóstico inteligente do ponto exato onde cada devedor parou de responder (na fila, na triagem/CPF, após proposta/valores/boleto, após 1ª abordagem ou opt-out), exibindo a última mensagem enviada e o prazo de resgate grátis na janela de 24h.',
+    columns: [
+      { key: 'lastInteractionAt', label: 'Última Interação', type: 'datetime' },
+      { key: 'contactName', label: 'Devedor / Contato', type: 'text' },
+      { key: 'phone', label: 'Telefone', type: 'phone' },
+      { key: 'cpf', label: 'CPF / CNPJ', type: 'mono' },
+      { key: 'campaignName', label: 'Carteira', type: 'text' },
+      { key: 'operatorName', label: 'Operador / Canal', type: 'text' },
+      { key: 'dropoffStage', label: 'Onde Parou (Ponto de Abandono)', type: 'badge', align: 'center' },
+      { key: 'lastOutboundSnippet', label: 'Última Msg Nossa (Gatilho)', type: 'text' },
+      { key: 'lastCustomerSnippet', label: 'Última Msg do Devedor', type: 'text' },
+      { key: 'idleTime', label: 'Tempo Parado', type: 'mono', align: 'right' },
+      { key: 'rescueWindow', label: 'Janela 24h / Resgate', type: 'badge', align: 'center' },
     ],
   },
   {
@@ -479,6 +506,7 @@ export async function generateAnalyticalReport(
   // =========================================================================
   if (
     reportId === 'relatorio_completo_detalhado' ||
+    reportId === 'rastreamento_abandono' ||
     reportId === 'atendimentos_detalhado' ||
     reportId === 'atuacao_robo_ia_humano' ||
     reportId === 'tabulacoes_desfechos' ||
@@ -739,8 +767,12 @@ export async function generateAnalyticalReport(
       let firstCustomerTs: number | null = null
       let firstHumanReplyAfterCustomerTs: number | null = null
       let lastInboundIso: string | null = null
+      let lastInboundTs: number | null = null
       let lastHumanSenderId: string | null = null
       let wrongPartyMsg: string | null = null
+      let lastOutboundText: string | null = null
+      let lastCustomerText: string | null = null
+      let lastSenderRole: 'customer' | 'agent' | 'bot' | 'ai' | null = null
 
       const operatorReplyDiffsSec: number[] = []
       const customerReplyDiffsSec: number[] = []
@@ -748,12 +780,16 @@ export async function generateAnalyticalReport(
 
       for (const m of cMsgs) {
         const ts = new Date(m.created_at).getTime()
+        const bodyText = m.content_text ? String(m.content_text).trim() : ''
         if (m.sender_type === 'customer') {
           customerMsgs++
           lastInboundIso = m.created_at
+          lastInboundTs = ts
+          lastSenderRole = 'customer'
+          if (bodyText) lastCustomerText = bodyText
           if (firstCustomerTs === null) firstCustomerTs = ts
-          if (!wrongPartyMsg && m.content_text && UNRECOGNIZED_REGEX.test(String(m.content_text))) {
-            wrongPartyMsg = String(m.content_text).trim()
+          if (!wrongPartyMsg && bodyText && UNRECOGNIZED_REGEX.test(bodyText)) {
+            wrongPartyMsg = bodyText
           }
           if (lastTurn && lastTurn.role !== 'customer') {
             const diff = (ts - lastTurn.ts) / 1000
@@ -762,6 +798,8 @@ export async function generateAnalyticalReport(
           lastTurn = { role: 'customer', ts }
         } else if (m.sender_type === 'agent') {
           humanMsgs++
+          lastSenderRole = 'agent'
+          if (bodyText) lastOutboundText = bodyText
           if (m.sender_id) lastHumanSenderId = m.sender_id
           if (firstCustomerTs !== null && firstHumanReplyAfterCustomerTs === null && ts >= firstCustomerTs) {
             firstHumanReplyAfterCustomerTs = ts
@@ -773,8 +811,14 @@ export async function generateAnalyticalReport(
           lastTurn = { role: 'agent', ts }
         } else {
           // sender_type === 'bot'
-          if (m.ai_generated) aiMsgs++
-          else botMsgs++
+          if (m.ai_generated) {
+            aiMsgs++
+            lastSenderRole = 'ai'
+          } else {
+            botMsgs++
+            lastSenderRole = 'bot'
+          }
+          if (bodyText) lastOutboundText = bodyText
           lastTurn = { role: 'bot', ts }
         }
       }
@@ -963,6 +1007,10 @@ export async function generateAnalyticalReport(
         tags,
         deal,
         reminder,
+        lastInboundTs,
+        lastOutboundText,
+        lastCustomerText,
+        lastSenderRole,
         note,
         flowRun,
         lastInboundIso,
@@ -1492,6 +1540,174 @@ export async function generateAnalyticalReport(
           { label: 'Com Etiquetas (Tags)', value: tagged, tone: 'default' },
           { label: 'Promessas / Retornos Ativos', value: scheduled, tone: 'warning' },
           { label: 'Acordos Ganhos no Funil', value: agreements, tone: 'success' },
+        ],
+        rows,
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // 1C-BIS. RASTREAMENTO INTELIGENTE DE ABANDONO (ONDE O DEVEDOR PAROU)
+    // -----------------------------------------------------------------------
+    if (reportId === 'rastreamento_abandono') {
+      const nowMs = Date.now()
+      const stageCounts = new Map<DropoffStageKey, { label: string; count: number }>()
+      let rescuable24h = 0
+      let expired24h = 0
+      const rows: AnalyticalReportRow[] = []
+
+      for (const a of analyzed) {
+        const isPositiveOutcome =
+          a.deal?.status === 'won' || Boolean(a.reminder && !a.reminder.done_at)
+        const lastRefIso = a.conv.last_message_at || a.conv.updated_at || a.conv.created_at
+        const lastRefMs = new Date(lastRefIso).getTime()
+        const idleMin = Math.max(0, Math.round((nowMs - lastRefMs) / 60000))
+
+        const effectiveLastSender =
+          a.lastSenderRole ??
+          (a.conv.last_message_from === 'customer'
+            ? 'customer'
+            : a.conv.last_message_from === 'bot'
+              ? 'bot'
+              : a.conv.last_message_from === 'agent'
+                ? 'agent'
+                : null)
+
+        const fallbackOutbound =
+          a.lastOutboundText ||
+          (effectiveLastSender !== 'customer' && a.conv.last_message_text
+            ? String(a.conv.last_message_text).trim()
+            : null)
+        const fallbackCustomer =
+          a.lastCustomerText ||
+          (effectiveLastSender === 'customer' && a.conv.last_message_text
+            ? String(a.conv.last_message_text).trim()
+            : null)
+
+        const classification = classifyDropoff({
+          isPositiveOutcome,
+          isLostDeal: a.deal?.status === 'lost',
+          isOptedOut: Boolean(a.conv.contact?.opted_out_at),
+          convStatus: a.conv.status,
+          hasAgentReply: a.humanMsgs > 0,
+          hasBotOrAiReply: a.usedBot || a.usedAi,
+          humanMsgs: a.humanMsgs,
+          customerMsgs: a.customerMsgs,
+          hasCpf: Boolean(a.cpfStr && a.cpfStr !== '—'),
+          lastSender: effectiveLastSender,
+          lastOutboundText: fallbackOutbound,
+          lastCustomerText: fallbackCustomer,
+          idleMinutes: idleMin,
+        })
+
+        if (!classification) continue
+
+        const prevStage = stageCounts.get(classification.stageKey)
+        if (prevStage) prevStage.count++
+        else stageCounts.set(classification.stageKey, { label: classification.label, count: 1 })
+
+        const rescue = evaluateRescueWindow24h(a.lastInboundTs, nowMs)
+        if (rescue.isOpen) rescuable24h++
+        else expired24h++
+
+        const idleSec = idleMin * 60
+        const flowNodeSub = a.flowRun?.current_node_key
+          ? `Nó do robô: ${a.flowRun.current_node_key}`
+          : undefined
+
+        rows.push({
+          id: a.conv.id,
+          conversationId: a.conv.id,
+          cells: {
+            lastInteractionAt: {
+              text: formatDateTimeBR(lastRefIso),
+              raw: lastRefMs,
+            },
+            contactName: { text: a.conv.contact?.name || 'Devedor sem nome' },
+            phone: { text: a.conv.contact?.phone || '—' },
+            cpf: { text: a.cpfStr || '—' },
+            campaignName: { text: a.campaignName },
+            operatorName: { text: a.operatorName },
+            dropoffStage: {
+              text: classification.label,
+              badgeTone: classification.tone,
+              subtext: flowNodeSub,
+            },
+            lastOutboundSnippet: {
+              text: fallbackOutbound || '—',
+            },
+            lastCustomerSnippet: {
+              text: fallbackCustomer || 'Sem resposta do devedor',
+            },
+            idleTime: {
+              text: formatSeconds(idleSec),
+              raw: idleSec,
+            },
+            rescueWindow: {
+              text: rescue.label,
+              badgeTone: rescue.tone,
+              raw: rescue.remainingMinutes,
+            },
+          },
+        })
+      }
+
+      // Most recent drop-offs first so the team can rescue while warm
+      rows.sort(
+        (x, y) => Number(y.cells.lastInteractionAt.raw || 0) - Number(x.cells.lastInteractionAt.raw || 0)
+      )
+
+      let topBottleneckLabel = 'Sem abandonos'
+      let topBottleneckCount = 0
+      for (const entry of stageCounts.values()) {
+        if (entry.count > topBottleneckCount) {
+          topBottleneckCount = entry.count
+          topBottleneckLabel = entry.label
+        }
+      }
+      const totalStopped = rows.length
+      const topBottleneckPct =
+        totalStopped > 0
+          ? Math.round((topBottleneckCount / totalStopped) * 1000) / 10
+          : 0
+      const rescuablePct =
+        totalStopped > 0
+          ? Math.round((rescuable24h / totalStopped) * 1000) / 10
+          : 0
+
+      return {
+        reportId,
+        generatedAt: new Date().toISOString(),
+        startDate,
+        endDate,
+        totalRows: totalStopped,
+        summary: [
+          {
+            label: 'Total que Pararam',
+            value: totalStopped.toLocaleString('pt-BR'),
+            sublabel: `de ${analyzed.length.toLocaleString('pt-BR')} conversas no período`,
+            tone: 'warning',
+          },
+          {
+            label: 'Principal Gargalo',
+            value: topBottleneckLabel,
+            sublabel:
+              topBottleneckCount > 0
+                ? `${topBottleneckCount.toLocaleString('pt-BR')} (${topBottleneckPct.toLocaleString('pt-BR')}%)`
+                : 'Nenhum ponto crítico detectado',
+            tone: topBottleneckCount > 0 ? 'danger' : 'default',
+          },
+          {
+            label: 'Resgatáveis na Janela 24h',
+            value: rescuable24h.toLocaleString('pt-BR'),
+            sublabel: `${rescuablePct.toLocaleString('pt-BR')}% livres p/ follow-up grátis`,
+            tone: 'success',
+          },
+          {
+            label: 'Janela Encerrada (> 24h)',
+            value: expired24h.toLocaleString('pt-BR'),
+            sublabel: 'Requer novo envio de template',
+            tone: 'default',
+          },
         ],
         rows,
       }

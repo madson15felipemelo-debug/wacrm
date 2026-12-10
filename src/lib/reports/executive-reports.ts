@@ -1,5 +1,11 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import {
+  classifyDropoff,
+  evaluateRescueWindow24h,
+  type DropoffStageKey,
+  type DropoffTone,
+} from './dropoff-classifier'
 
 function formatIntBr(n: number): string {
   return Math.round(n).toLocaleString('pt-BR')
@@ -114,6 +120,17 @@ export interface TabulationMatrixRow {
   topOperatorName: string
 }
 
+export interface DropoffBreakdownRow {
+  stageKey: DropoffStageKey
+  label: string
+  salesLabel: string
+  reasonHint: string
+  tone: DropoffTone
+  count: number
+  sharePercent: number
+  rescuable24hCount: number
+}
+
 export interface ExecutiveReportData {
   generatedAt: string
   startDate: string
@@ -142,6 +159,9 @@ export interface ExecutiveReportData {
   tmrCorrelation: TmrAbandonmentBucket[]
   actionFunnel: ActionFunnelStage[]
   reactionTimes: ReactionTimeBucket[]
+  dropoffBreakdown: DropoffBreakdownRow[]
+  dropoffTotalCount: number
+  dropoffRescuable24hTotal: number
   campaignsComparison: CampaignComparisonRow[]
   channelsEfficiency: ChannelEfficiencyRow[]
   flowsEfficiency: FlowEfficiencyRow[]
@@ -234,7 +254,7 @@ export async function generateExecutiveReport(
       db
         .from('conversations')
         .select(
-          'id, contact_id, status, assigned_agent_id, campaign_id, last_message_from, last_message_at, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, contact_tags(tags(id, name)))'
+          'id, contact_id, status, assigned_agent_id, campaign_id, last_message_text, last_message_from, last_message_at, ai_reply_count, ai_handoff_summary, created_at, updated_at, contact:contacts(id, name, phone, opted_out_at, contact_tags(tags(id, name)))'
         )
         .gte('updated_at', startIso)
         .lte('updated_at', endIso)
@@ -245,7 +265,7 @@ export async function generateExecutiveReport(
     fetchAllRows((from, to) =>
       db
         .from('messages')
-        .select('id, conversation_id, sender_type, sender_id, ai_generated, created_at')
+        .select('id, conversation_id, sender_type, sender_id, content_text, ai_generated, created_at')
         .gte('created_at', new Date(startMs - 86400000 * 2).toISOString())
         .lte('created_at', endIso)
         .order('created_at', { ascending: true })
@@ -392,6 +412,18 @@ export async function generateExecutiveReport(
     tabulationTone: 'success' | 'primary' | 'warning' | 'danger' | 'info' | 'neutral'
     closedByRole: 'operator' | 'auto' | 'open'
     operatorName: string
+    isLostDeal: boolean
+    isOptedOut: boolean
+    hasCpf: boolean
+    lastSenderRole: 'customer' | 'agent' | 'bot' | 'ai' | null
+    lastInboundTs: number | null
+    lastOutboundText: string | null
+    lastCustomerText: string | null
+  }
+
+  const cpfByConv = new Set<string>()
+  for (const a of (auditsRes.data ?? []) as any[]) {
+    if (a.conversation_id && a.cpf) cpfByConv.add(a.conversation_id)
   }
 
   const telemetryList: ConvTelemetry[] = []
@@ -407,14 +439,22 @@ export async function generateExecutiveReport(
 
     let firstCustomerTs: number | null = null
     let firstHumanReplyTs: number | null = null
+    let lastInboundTs: number | null = null
+    let lastSenderRole: 'customer' | 'agent' | 'bot' | 'ai' | null = null
+    let lastOutboundText: string | null = null
+    let lastCustomerText: string | null = null
     let customerRepliedAfterHuman = false
     const opTmrDiffs: number[] = []
     let lastCustomerTurnTs: number | null = null
 
     for (const m of cMsgs) {
       const ts = new Date(m.created_at).getTime()
+      const bodyText = m.content_text ? String(m.content_text).trim() : ''
       if (m.sender_type === 'customer') {
         customerMsgs++
+        lastInboundTs = ts
+        lastSenderRole = 'customer'
+        if (bodyText) lastCustomerText = bodyText
         if (firstCustomerTs === null) firstCustomerTs = ts
         if (firstHumanReplyTs !== null && ts > firstHumanReplyTs) {
           customerRepliedAfterHuman = true
@@ -422,6 +462,8 @@ export async function generateExecutiveReport(
         lastCustomerTurnTs = ts
       } else if (m.sender_type === 'agent') {
         humanMsgs++
+        lastSenderRole = 'agent'
+        if (bodyText) lastOutboundText = bodyText
         if (firstCustomerTs !== null && firstHumanReplyTs === null && ts >= firstCustomerTs) {
           firstHumanReplyTs = ts
         }
@@ -430,8 +472,14 @@ export async function generateExecutiveReport(
           lastCustomerTurnTs = null
         }
       } else {
-        if (m.ai_generated) aiMsgs++
-        else botMsgs++
+        if (m.ai_generated) {
+          aiMsgs++
+          lastSenderRole = 'ai'
+        } else {
+          botMsgs++
+          lastSenderRole = 'bot'
+        }
+        if (bodyText) lastOutboundText = bodyText
       }
     }
 
@@ -536,6 +584,13 @@ export async function generateExecutiveReport(
       tabulationTone,
       closedByRole,
       operatorName,
+      isLostDeal: deal?.status === 'lost',
+      isOptedOut,
+      hasCpf: cpfByConv.has(c.id),
+      lastSenderRole,
+      lastInboundTs,
+      lastOutboundText,
+      lastCustomerText,
     })
   }
 
@@ -799,6 +854,94 @@ export async function generateExecutiveReport(
   ]
 
   // =========================================================================
+  // BLOCO 2C: MAPA DE ABANDONO (ONDE OS DEVEDORES ESTÃO PARANDO)
+  // =========================================================================
+  const nowExecMs = Date.now()
+  const dropoffAgg = new Map<
+    DropoffStageKey,
+    {
+      label: string
+      salesLabel: string
+      reasonHint: string
+      tone: DropoffTone
+      count: number
+      rescuable24hCount: number
+    }
+  >()
+  let dropoffTotalCount = 0
+  let dropoffRescuable24hTotal = 0
+
+  for (const t of telemetryList) {
+    const lastRefIso = t.conv.last_message_at || t.conv.updated_at || t.conv.created_at
+    const idleMin = Math.max(0, Math.round((nowExecMs - new Date(lastRefIso).getTime()) / 60000))
+    const effectiveLastSender =
+      t.lastSenderRole ??
+      (t.conv.last_message_from === 'customer'
+        ? 'customer'
+        : t.conv.last_message_from === 'bot'
+          ? 'bot'
+          : t.conv.last_message_from === 'agent'
+            ? 'agent'
+            : null)
+    const fallbackOutbound =
+      t.lastOutboundText ||
+      (effectiveLastSender !== 'customer' && t.conv.last_message_text
+        ? String(t.conv.last_message_text).trim()
+        : null)
+    const fallbackCustomer =
+      t.lastCustomerText ||
+      (effectiveLastSender === 'customer' && t.conv.last_message_text
+        ? String(t.conv.last_message_text).trim()
+        : null)
+
+    const cls = classifyDropoff({
+      isPositiveOutcome: t.isPositiveOutcome,
+      isLostDeal: t.isLostDeal,
+      isOptedOut: t.isOptedOut,
+      convStatus: t.conv.status,
+      hasAgentReply: t.humanMsgs > 0,
+      hasBotOrAiReply: t.usedBot || t.usedAi,
+      humanMsgs: t.humanMsgs,
+      customerMsgs: t.customerMsgs,
+      hasCpf: t.hasCpf,
+      lastSender: effectiveLastSender,
+      lastOutboundText: fallbackOutbound,
+      lastCustomerText: fallbackCustomer,
+      idleMinutes: idleMin,
+    })
+
+    if (!cls) continue
+    dropoffTotalCount++
+    const rescue = evaluateRescueWindow24h(t.lastInboundTs, nowExecMs)
+    if (rescue.isOpen) dropoffRescuable24hTotal++
+
+    const entry = dropoffAgg.get(cls.stageKey) ?? {
+      label: cls.label,
+      salesLabel: cls.salesLabel,
+      reasonHint: cls.reasonHint,
+      tone: cls.tone,
+      count: 0,
+      rescuable24hCount: 0,
+    }
+    entry.count++
+    if (rescue.isOpen) entry.rescuable24hCount++
+    dropoffAgg.set(cls.stageKey, entry)
+  }
+
+  const dropoffBreakdown: DropoffBreakdownRow[] = Array.from(dropoffAgg.entries())
+    .map(([stageKey, info]) => ({
+      stageKey,
+      label: info.label,
+      salesLabel: info.salesLabel,
+      reasonHint: info.reasonHint,
+      tone: info.tone,
+      count: info.count,
+      sharePercent: safePct(info.count, dropoffTotalCount),
+      rescuable24hCount: info.rescuable24hCount,
+    }))
+    .sort((a, b) => b.count - a.count)
+
+  // =========================================================================
   // BLOCO 3: COMPARATIVO CONSOLIDADO POR CARTEIRA / CREDOR
   // =========================================================================
   const auditsList = (auditsRes.data ?? []) as any[]
@@ -1054,6 +1197,9 @@ export async function generateExecutiveReport(
     tmrCorrelation,
     actionFunnel,
     reactionTimes,
+    dropoffBreakdown,
+    dropoffTotalCount,
+    dropoffRescuable24hTotal,
     campaignsComparison,
     channelsEfficiency,
     flowsEfficiency,
@@ -1168,6 +1314,23 @@ export function exportExecutiveReportToCsv(data: ExecutiveReportData): string {
         s.count,
         `${s.percentOfTop}%`,
         `${s.conversionFromPrev}%`,
+      ]
+        .map(esc)
+        .join(';')
+    )
+  }
+
+  lines.push('')
+  lines.push('6. MAPA DE ABANDONO (ONDE OS DEVEDORES PARARAM DE RESPONDER)')
+  lines.push('Ponto de Parada;Quantidade;% dos Abandonos;Resgataveis na Janela 24h;Diagnostico')
+  for (const dr of data.dropoffBreakdown) {
+    lines.push(
+      [
+        dr.label,
+        dr.count,
+        `${dr.sharePercent}%`,
+        dr.rescuable24hCount,
+        dr.reasonHint,
       ]
         .map(esc)
         .join(';')

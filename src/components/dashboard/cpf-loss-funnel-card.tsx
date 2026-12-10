@@ -87,25 +87,31 @@ export function CpfLossFunnelCard({
             <div key={st.stage} className="space-y-1">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium text-foreground">{st.label}</span>
-                <div className="flex items-center gap-2 font-mono">
-                  <span className="font-semibold text-foreground">{st.count}</span>
-                  <span className="text-[11px] text-muted-foreground">({st.percentage}%)</span>
+                <div className="flex items-center gap-2 font-mono tabular-nums">
+                  <span className="font-semibold text-foreground">
+                    {st.count.toLocaleString("pt-BR")}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">
+                    ({st.percentage.toLocaleString("pt-BR")}%)
+                  </span>
                   {st.dropoffCount > 0 && (
                     <span className="text-[10px] text-rose-500">
-                      -{st.dropoffPercentage}%
+                      -{st.dropoffPercentage.toLocaleString("pt-BR")}%
                     </span>
                   )}
                 </div>
               </div>
               <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    idx === mappedStages.length - 1
-                      ? "bg-emerald-500"
-                      : "bg-primary"
-                  }`}
-                  style={{ width: `${Math.min(100, Math.max(8, st.percentage))}%` }}
-                />
+                {st.count > 0 && (
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      idx === mappedStages.length - 1
+                        ? "bg-emerald-500"
+                        : "bg-primary"
+                    }`}
+                    style={{ width: `${Math.min(100, Math.max(3, st.percentage))}%` }}
+                  />
+                )}
               </div>
             </div>
           ))}
