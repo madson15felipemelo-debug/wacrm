@@ -12,8 +12,16 @@ import {
   Pencil,
   RotateCcw,
   Upload,
+  Phone,
+  Check,
+  Building2,
 } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import {
+  formatChannelName,
+  type WhatsAppChannelSummary,
+} from '@/lib/whatsapp/resolve-config';
+import { cn } from '@/lib/utils';
 import {
   uploadAccountMedia,
   MEDIA_MAX_BYTES_BY_KIND,
@@ -137,10 +145,13 @@ function emptyButton(type: TemplateButton['type']): TemplateButton {
 export function TemplateManager() {
   const t = useTranslations('Settings.templates');
   const supabase = createClient();
-  const { user, loading: authLoading } = useAuth();
+  const { user, accountId, loading: authLoading } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
+  const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
+  const [activeChannelFilter, setActiveChannelFilter] = useState<string>('all');
+  const [targetChannelIds, setTargetChannelIds] = useState<string[]>([]);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -187,24 +198,59 @@ export function TemplateManager() {
     });
   }, [bodyVarCount]);
 
+  const channelById = useMemo(() => {
+    const map = new Map<string, WhatsAppChannelSummary>();
+    for (const ch of channels) map.set(ch.id, ch);
+    return map;
+  }, [channels]);
+
+  const filteredTemplates = useMemo(() => {
+    if (activeChannelFilter === 'all') return templates;
+    return templates.filter(
+      (tpl) => tpl.whatsapp_config_id === activeChannelFilter,
+    );
+  }, [templates, activeChannelFilter]);
+
   useEffect(() => {
     if (authLoading) return;
     if (!user) {
       setLoading(false);
       return;
     }
-    fetchTemplates(user.id);
+    fetchTemplates();
+    fetchChannels();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, user?.id]);
+  }, [authLoading, user?.id, accountId]);
 
-  async function fetchTemplates(userId: string) {
+  async function fetchChannels() {
+    try {
+      const res = await fetch('/api/whatsapp/config?list=true', { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      const list = Array.isArray(data.channels)
+        ? (data.channels as WhatsAppChannelSummary[])
+        : [];
+      setChannels(list);
+      setTargetChannelIds((prev) =>
+        prev.length > 0 ? prev : list[0] ? [list[0].id] : [],
+      );
+    } catch {
+      // non-fatal
+    }
+  }
+
+  async function fetchTemplates() {
     try {
       setLoading(true);
-      const { data, error } = await supabase
+      let query = supabase
         .from('message_templates')
         .select('*')
-        .eq('user_id', userId)
         .order('created_at', { ascending: false });
+      if (accountId) {
+        query = query.eq('account_id', accountId);
+      } else if (user?.id) {
+        query = query.eq('user_id', user.id);
+      }
+      const { data, error } = await query;
       if (error) throw error;
       setTemplates(data || []);
     } catch (err) {
@@ -245,6 +291,13 @@ export function TemplateManager() {
 
   function openEdit(template: MessageTemplate) {
     setEditingId(template.id);
+    setTargetChannelIds(
+      template.whatsapp_config_id
+        ? [template.whatsapp_config_id]
+        : channels[0]
+          ? [channels[0].id]
+          : [],
+    );
     setForm({
       name: template.name,
       category: template.category,
@@ -264,26 +317,51 @@ export function TemplateManager() {
   function openCreate() {
     setEditingId(null);
     setForm(emptyForm);
+    // Default target to the currently filtered channel, or primary channel
+    if (activeChannelFilter !== 'all' && channelById.has(activeChannelFilter)) {
+      setTargetChannelIds([activeChannelFilter]);
+    } else if (channels[0]) {
+      setTargetChannelIds([channels[0].id]);
+    } else {
+      setTargetChannelIds([]);
+    }
     setDialogOpen(true);
   }
 
+  function toggleTargetChannel(id: string) {
+    setTargetChannelIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
+
   async function handleSubmit() {
-    // AUTHENTICATION is blocked by the persistent banner + disabled
-    // submit button; this is a defensive second line of defense.
     if (form.category === 'Authentication') return;
+    const editingTpl = editingId
+      ? templates.find((item) => item.id === editingId)
+      : null;
+    const isEdit = editingId !== null && Boolean(editingTpl?.meta_template_id);
+
+    if (!isEdit && channels.length > 0 && targetChannelIds.length === 0) {
+      toast.error('Selecione pelo menos um número/BM para cadastrar o template.');
+      return;
+    }
+
     try {
       setSubmitting(true);
-      const editingTpl = editingId
-        ? templates.find((item) => item.id === editingId)
-        : null;
-      const isEdit = editingId !== null && Boolean(editingTpl?.meta_template_id);
       const url = isEdit
         ? `/api/whatsapp/templates/${editingId}`
         : '/api/whatsapp/templates/submit';
+      const basePayload = buildSubmitPayload();
+      const bodyPayload = isEdit
+        ? basePayload
+        : {
+            ...basePayload,
+            whatsapp_config_ids: targetChannelIds,
+          };
       const res = await fetch(url, {
         method: isEdit ? 'PATCH' : 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(buildSubmitPayload()),
+        body: JSON.stringify(bodyPayload),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -291,18 +369,31 @@ export function TemplateManager() {
           data?.error || `${isEdit ? 'Edit' : 'Submit'} failed (HTTP ${res.status})`,
         );
       }
-      // Refresh first, then close — re-opening the dialog
-      // immediately should not show a stale list.
-      if (user) await fetchTemplates(user.id);
-      toast.success(
-        data.dry_run
-          ? isEdit
-            ? t('toastSaveEditDry')
-            : t('toastSaveNewDry')
-          : isEdit
-            ? t('toastSubmitEditSuccess')
-            : t('toastSubmitNewSuccess'),
-      );
+      await fetchTemplates();
+      if (Array.isArray(data.results) && data.results.length > 1) {
+        const okCount = data.results.filter((r: { success: boolean }) => r.success).length;
+        const failList = data.results.filter((r: { success: boolean }) => !r.success);
+        if (failList.length === 0) {
+          toast.success(`Template enviado com sucesso para ${okCount} números/BMs!`);
+        } else {
+          toast.warning(
+            `Enviado para ${okCount} linha(s); falhou em ${failList
+              .map((f: { channel_label: string; error?: string }) => `${f.channel_label}: ${f.error || 'erro'}`)
+              .join(' | ')}`,
+            { duration: 9000 },
+          );
+        }
+      } else {
+        toast.success(
+          data.dry_run
+            ? isEdit
+              ? t('toastSaveEditDry')
+              : t('toastSaveNewDry')
+            : isEdit
+              ? t('toastSubmitEditSuccess')
+              : t('toastSubmitNewSuccess'),
+        );
+      }
       setDialogOpen(false);
       setForm(emptyForm);
       setEditingId(null);
@@ -318,7 +409,14 @@ export function TemplateManager() {
     if (!user) return;
     setSyncing(true);
     try {
-      const res = await fetch('/api/whatsapp/templates/sync', { method: 'POST' });
+      const res = await fetch('/api/whatsapp/templates/sync', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          whatsapp_config_id:
+            activeChannelFilter === 'all' ? undefined : activeChannelFilter,
+        }),
+      });
       const data = await res.json();
       if (!res.ok) {
         throw new Error(data?.error || `Sync failed (HTTP ${res.status})`);
@@ -339,15 +437,9 @@ export function TemplateManager() {
         toast.error(t('toastSyncFailed', { preview: preview.join(', ') + suffix }));
       }
       if (data.truncated) {
-        // Use error (not warning) so the message survives long
-        // enough to read — sonner's `warning` auto-dismisses on
-        // the same short timer as `success`.
-        toast.error(
-          t('toastSyncTruncated'),
-          { duration: 10000 },
-        );
+        toast.error(t('toastSyncTruncated'), { duration: 10000 });
       }
-      await fetchTemplates(user.id);
+      await fetchTemplates();
     } catch (err) {
       console.error('Template sync error:', err);
       toast.error(err instanceof Error ? err.message : t('toastSyncError'));
@@ -518,7 +610,56 @@ export function TemplateManager() {
         }
       />
 
-      {templates.length === 0 ? (
+      {/* Channel / BM Filter Pills */}
+      {channels.length > 1 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground mr-1">
+            Número / BM:
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveChannelFilter('all')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+              activeChannelFilter === 'all'
+                ? 'border-primary/40 bg-primary/10 text-primary font-semibold'
+                : 'border-border bg-background text-muted-foreground hover:text-foreground',
+            )}
+          >
+            Todos ({templates.length})
+          </button>
+          {channels.map((ch) => {
+            const count = templates.filter(
+              (tpl) => tpl.whatsapp_config_id === ch.id,
+            ).length;
+            const active = activeChannelFilter === ch.id;
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                onClick={() => setActiveChannelFilter(ch.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer',
+                  active
+                    ? 'border-primary/40 bg-primary/10 text-primary font-semibold'
+                    : 'border-border bg-background text-muted-foreground hover:text-foreground',
+                )}
+              >
+                <Phone className="h-3 w-3 opacity-75" />
+                <span>{formatChannelName(ch)}</span>
+                {ch.display_phone && (
+                  <span className="font-mono text-[10px] opacity-70">
+                    ({ch.display_phone})
+                  </span>
+                )}
+                <span className="font-mono text-[10px] opacity-75">· {count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {filteredTemplates.length === 0 ? (
         <Card>
           <CardContent className="flex flex-col items-center justify-center py-12 text-center">
             <p className="text-muted-foreground text-sm">{t('noTemplates')}</p>
@@ -529,15 +670,27 @@ export function TemplateManager() {
         </Card>
       ) : (
         <div className="grid gap-3 xl:grid-cols-2">
-          {templates.map((template) => {
+          {filteredTemplates.map((template) => {
             const statusKey = template.status || 'DRAFT';
             const status = templateStatusConfig[statusKey];
+            const ownerChannel = template.whatsapp_config_id
+              ? channelById.get(template.whatsapp_config_id)
+              : channels[0];
             return (
               <Card key={template.id}>
                 <CardContent className="flex items-start justify-between pt-4">
                   <div className="space-y-2 min-w-0 flex-1">
                     <div className="flex items-center gap-2 flex-wrap">
                       <h3 className="font-medium text-foreground">{template.name}</h3>
+                      {ownerChannel && channels.length > 1 && (
+                        <Badge
+                          variant="outline"
+                          className="gap-1 border-primary/25 bg-primary/[0.06] text-[10.5px] font-medium text-primary"
+                        >
+                          <Phone className="h-2.5 w-2.5" />
+                          {formatChannelName(ownerChannel)}
+                        </Badge>
+                      )}
                       <Badge
                         className={`text-xs border ${categoryColors[template.category] || ''}`}
                       >
@@ -674,6 +827,100 @@ export function TemplateManager() {
 
           <div className="grid grid-cols-1 gap-6 py-2 lg:grid-cols-[1fr_310px] lg:items-start">
           <div className="space-y-4">
+            {/* Multi-Number / Multi-BM Target Selector */}
+            {channels.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-border bg-muted/25 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <Label className="text-xs font-semibold text-foreground">
+                    {editingId
+                      ? 'Número / BM deste template'
+                      : 'Cadastrar em qual Número / BM?'}
+                  </Label>
+                  {!editingId && channels.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTargetChannelIds(
+                          targetChannelIds.length === channels.length
+                            ? [channels[0].id]
+                            : channels.map((c) => c.id),
+                        )
+                      }
+                      className="text-[11px] font-medium text-primary hover:underline cursor-pointer"
+                    >
+                      {targetChannelIds.length === channels.length
+                        ? 'Deixar só Principal'
+                        : `Selecionar todos (${channels.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {editingId ? (
+                  <div className="inline-flex items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/10 px-2.5 py-1 text-xs font-medium text-primary">
+                    <Phone className="h-3 w-3" />
+                    <span>
+                      {formatChannelName(
+                        targetChannelIds[0]
+                          ? channelById.get(targetChannelIds[0])
+                          : channels[0],
+                      )}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {channels.map((ch) => {
+                      const checked = targetChannelIds.includes(ch.id);
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => toggleTargetChannel(ch.id)}
+                          className={cn(
+                            'flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-all cursor-pointer',
+                            checked
+                              ? 'border-primary/50 bg-primary/[0.08] ring-1 ring-primary/20'
+                              : 'border-border bg-background hover:border-primary/30',
+                          )}
+                        >
+                          <span
+                            className={cn(
+                              'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors',
+                              checked
+                                ? 'border-primary bg-primary text-primary-foreground'
+                                : 'border-muted-foreground/40 bg-background',
+                            )}
+                          >
+                            {checked && <Check className="h-3 w-3" />}
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-semibold text-foreground">
+                              {formatChannelName(ch)}
+                            </p>
+                            <p className="truncate font-mono text-[10px] text-muted-foreground">
+                              {ch.display_phone || ch.phone_number_id}
+                            </p>
+                            {ch.bm_name && (
+                              <p className="mt-0.5 inline-flex items-center gap-1 truncate text-[10px] text-muted-foreground">
+                                <Building2 className="h-2.5 w-2.5" />
+                                {ch.bm_name}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {!editingId && targetChannelIds.length > 1 && (
+                  <p className="text-[11px] text-primary">
+                    Este template será submetido simultaneamente para{' '}
+                    <strong>{targetChannelIds.length} números/BMs</strong>.
+                  </p>
+                )}
+              </div>
+            )}
+
             <div className="space-y-2">
               <Label className="text-muted-foreground">{t('templateName')}</Label>
               <Input

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
@@ -12,7 +12,12 @@ import { Step3Personalize } from '@/components/broadcasts/step3-personalize';
 import { Step4ScheduleSend } from '@/components/broadcasts/step4-schedule-send';
 import { WhatsAppNumberHealthBar } from '@/components/dashboard/whatsapp-number-health-bar';
 import { useBroadcastSending } from '@/hooks/use-broadcast-sending';
-import { Check } from 'lucide-react';
+import {
+  formatChannelName,
+  type WhatsAppChannelSummary,
+} from '@/lib/whatsapp/resolve-config';
+import { cn } from '@/lib/utils';
+import { Building2, Check, Phone } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
 const steps = [
@@ -29,7 +34,22 @@ export default function NewBroadcastPage() {
   const { createAndSendBroadcast, isProcessing, progress } = useBroadcastSending();
 
   const [currentStep, setCurrentStep] = useState(0);
+  const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [template, setTemplate] = useState<MessageTemplate | null>(null);
+
+  useEffect(() => {
+    fetch('/api/whatsapp/config?list=true', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((data) => {
+        const list = Array.isArray(data.channels)
+          ? (data.channels as WhatsAppChannelSummary[])
+          : [];
+        setChannels(list);
+        if (list[0]) setSelectedChannelId(list[0].id);
+      })
+      .catch(() => {});
+  }, []);
   const [audience, setAudience] = useState<{
     type: 'all' | 'tags' | 'custom_field' | 'csv';
     tagIds?: string[];
@@ -55,6 +75,7 @@ export default function NewBroadcastPage() {
       const broadcastId = await createAndSendBroadcast({
         name,
         template,
+        whatsappConfigId: selectedChannelId ?? template.whatsapp_config_id ?? null,
         audience: {
           type: audience.type,
           tagIds: audience.tagIds,
@@ -107,6 +128,7 @@ export default function NewBroadcastPage() {
     const { error } = await supabase.from('broadcasts').insert({
       user_id: user.id,
       account_id: accountId,
+      ...(selectedChannelId ? { whatsapp_config_id: selectedChannelId } : {}),
       name: name.trim(),
       template_name: template.name,
       template_language: template.language ?? 'en_US',
@@ -142,8 +164,71 @@ export default function NewBroadcastPage() {
         </p>
       </div>
 
+      {/* Channel / BM Selector when multiple numbers are connected */}
+      {channels.length > 1 && (
+        <div className="rounded-xl border border-border bg-card p-4 shadow-2xs space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Número / BM Disparador
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Escolha por qual linha disparar — os templates abaixo serão filtrados automaticamente para a BM escolhida.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {channels.map((ch) => {
+              const active = selectedChannelId === ch.id;
+              return (
+                <button
+                  key={ch.id}
+                  type="button"
+                  onClick={() => {
+                    if (ch.id !== selectedChannelId) {
+                      setSelectedChannelId(ch.id);
+                      setTemplate(null);
+                      if (currentStep > 0) setCurrentStep(0);
+                    }
+                  }}
+                  className={cn(
+                    'flex items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-left transition-all cursor-pointer',
+                    active
+                      ? 'border-primary bg-primary/[0.07] ring-1 ring-primary/25'
+                      : 'border-border bg-background hover:border-primary/35',
+                  )}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-semibold text-foreground">
+                      {formatChannelName(ch)}
+                    </p>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1">
+                        <Phone className="h-2.5 w-2.5" />
+                        {ch.display_phone || ch.phone_number_id}
+                      </span>
+                      {ch.bm_name && (
+                        <span className="inline-flex items-center gap-1 font-sans">
+                          <Building2 className="h-2.5 w-2.5" />
+                          {ch.bm_name}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  {active && (
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                      <Check className="h-3 w-3" />
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Live Meta Dispatch Limit, 24h Remaining Quota & Number Health */}
-      <WhatsAppNumberHealthBar />
+      <WhatsAppNumberHealthBar configId={selectedChannelId} />
 
       {/* Step Indicator */}
       <div className="flex items-center justify-between">
@@ -194,6 +279,7 @@ export default function NewBroadcastPage() {
           {currentStep === 0 && (
             <Step1ChooseTemplate
               selectedTemplate={template}
+              channelId={channels.length > 1 ? selectedChannelId : null}
               onSelect={setTemplate}
               onNext={() => setCurrentStep(1)}
               onBack={() => router.push('/broadcasts')}

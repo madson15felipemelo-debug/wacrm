@@ -95,9 +95,14 @@ function makeDb(script: Script): SupabaseClient {
       }
       return Promise.resolve({ data: null, error: null });
     },
-    // Thenable: `await db.from().update().eq()` lands here.
-    then: (resolve: (v: { data: null; error: null }) => void) =>
-      resolve({ data: null, error: null }),
+    // Thenable: `await db.from().update().eq()` and multi-row selects land here.
+    then: (resolve: (v: { data: unknown; error: null }) => void) => {
+      if (table === 'whatsapp_config' && mode === 'select') {
+        resolve({ data: script.config ? [script.config] : [], error: null });
+        return;
+      }
+      resolve({ data: null, error: null });
+    },
   };
 
   return {

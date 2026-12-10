@@ -25,7 +25,12 @@ import {
   UserX,
   Clock,
   CircleDot,
+  Phone,
 } from "lucide-react";
+import {
+  formatChannelName,
+  type WhatsAppChannelSummary,
+} from "@/lib/whatsapp/resolve-config";
 import { formatDistanceToNow } from "date-fns";
 import { dateLocale } from "@/lib/date-locale";
 import { useTranslations } from "next-intl";
@@ -49,6 +54,7 @@ interface ConversationListProps {
   resyncToken?: number;
   statusFilter?: InboxFilter;
   onStatusFilterChange?: (filter: InboxFilter) => void;
+  channels?: WhatsAppChannelSummary[];
 }
 
 const STATUS_COLORS: Record<ConversationStatus, string> = {
@@ -104,6 +110,7 @@ export function ConversationList({
   resyncToken = 0,
   statusFilter,
   onStatusFilterChange,
+  channels = [],
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
   
@@ -272,6 +279,14 @@ export function ConversationList({
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [conversations]);
 
+  const [selectedChannelId, setSelectedChannelId] = useState<string>("all");
+
+  const channelById = useMemo(() => {
+    const map = new Map<string, WhatsAppChannelSummary>();
+    for (const ch of channels) map.set(ch.id, ch);
+    return map;
+  }, [channels]);
+
   const tagsById = useMemo(() => {
     const m = new Map<string, Tag>();
     for (const t of tags) m.set(t.id, t);
@@ -307,6 +322,14 @@ export function ConversationList({
       );
     }
 
+    if (selectedChannelId !== "all" && channels.length > 1) {
+      const primaryId = channels.find((ch) => ch.is_primary)?.id ?? channels[0]?.id;
+      result = result.filter((c) => {
+        const effectiveId = c.whatsapp_config_id ?? primaryId;
+        return effectiveId === selectedChannelId;
+      });
+    }
+
     if (search.trim()) {
       const q = search.toLowerCase();
       result = result.filter((c) => {
@@ -318,7 +341,7 @@ export function ConversationList({
     }
 
     return result;
-  }, [conversations, view, currentUserId, filter, search, selectedTagIds, selectedCompany]);
+  }, [conversations, view, currentUserId, filter, search, selectedTagIds, selectedCompany, selectedChannelId, channels]);
 
   const toggleTag = useCallback((id: string) => {
     setSelectedTagIds((prev) =>
@@ -452,6 +475,57 @@ export function ConversationList({
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
+
+          {channels.length > 1 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                className={cn(
+                  "inline-flex items-center justify-center h-7 gap-1 px-2 text-xs rounded-md hover:bg-muted cursor-pointer",
+                  selectedChannelId !== "all"
+                    ? "text-primary font-medium"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <Phone className="h-3 w-3" />
+                <span className="max-w-[110px] truncate">
+                  {selectedChannelId === "all"
+                    ? "Todas linhas"
+                    : formatChannelName(channelById.get(selectedChannelId))}
+                </span>
+                <ChevronDown className="h-3 w-3" />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                className="border-border bg-popover"
+              >
+                <DropdownMenuItem
+                  onClick={() => setSelectedChannelId("all")}
+                  className={cn(
+                    "text-xs",
+                    selectedChannelId === "all"
+                      ? "text-primary font-semibold"
+                      : "text-popover-foreground"
+                  )}
+                >
+                  Todas as linhas ({channels.length})
+                </DropdownMenuItem>
+                {channels.map((ch) => (
+                  <DropdownMenuItem
+                    key={ch.id}
+                    onClick={() => setSelectedChannelId(ch.id)}
+                    className={cn(
+                      "text-xs",
+                      selectedChannelId === ch.id
+                        ? "text-primary font-semibold"
+                        : "text-popover-foreground"
+                    )}
+                  >
+                    <span className="truncate">{formatChannelName(ch)}</span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           {tags.length > 0 && (
             <DropdownMenu>
@@ -597,15 +671,26 @@ export function ConversationList({
           </div>
         ) : (
           <div className="flex flex-col">
-            {filtered.map((conv) => (
-              <ConversationItem
-                key={conv.id}
-                conversation={conv}
-                isActive={conv.id === activeConversationId}
-                onSelect={handleSelect}
-                t={t}
-              />
-            ))}
+            {filtered.map((conv) => {
+              const chLabel =
+                channels.length > 1
+                  ? formatChannelName(
+                      (conv.whatsapp_config_id
+                        ? channelById.get(conv.whatsapp_config_id)
+                        : undefined) ?? channels[0]
+                    )
+                  : null;
+              return (
+                <ConversationItem
+                  key={conv.id}
+                  conversation={conv}
+                  isActive={conv.id === activeConversationId}
+                  onSelect={handleSelect}
+                  channelLabel={chLabel}
+                  t={t}
+                />
+              );
+            })}
           </div>
         )}
       </ScrollArea>
@@ -617,6 +702,7 @@ interface ConversationItemProps {
   conversation: Conversation;
   isActive: boolean;
   onSelect: (conversation: Conversation) => void;
+  channelLabel?: string | null;
   t: ReturnType<typeof useTranslations>;
 }
 
@@ -624,6 +710,7 @@ function ConversationItem({
   conversation,
   isActive,
   onSelect,
+  channelLabel,
   t,
 }: ConversationItemProps) {
   const contact = conversation.contact;
@@ -693,11 +780,19 @@ function ConversationItem({
             />
           </div>
         </div>
-        {conversation.campaign && (
-          <div className="mt-1 flex items-center">
-            <span className="inline-flex items-center rounded border border-primary/20 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-              {conversation.campaign.name}
-            </span>
+        {(conversation.campaign || channelLabel) && (
+          <div className="mt-1 flex flex-wrap items-center gap-1">
+            {channelLabel && (
+              <span className="inline-flex items-center gap-1 rounded border border-border bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                <Phone className="h-2.5 w-2.5 opacity-70" />
+                {channelLabel}
+              </span>
+            )}
+            {conversation.campaign && (
+              <span className="inline-flex items-center rounded border border-primary/20 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {conversation.campaign.name}
+              </span>
+            )}
           </div>
         )}
       </div>

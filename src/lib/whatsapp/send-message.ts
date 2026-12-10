@@ -35,6 +35,7 @@ import {
   type InteractiveMessagePayload,
 } from '@/lib/whatsapp/interactive';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import {
   sanitizePhoneForMeta,
@@ -247,14 +248,15 @@ export async function sendMessageToConversation(
     );
   }
 
-  // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
+  // WhatsApp config — prefer the channel bound to this conversation, falling back to primary.
+  const conversationConfigId = (conversation as { whatsapp_config_id?: string | null })
+    .whatsapp_config_id;
+  const config = await resolveWhatsAppConfig(db, {
+    accountId,
+    configId: conversationConfigId,
+  });
 
-  if (configError || !config) {
+  if (!config) {
     throw new SendMessageError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -312,13 +314,27 @@ export async function sendMessageToConversation(
   // guards against a malformed local row crashing the send-builder.
   let templateRow: MessageTemplate | null = null;
   if (messageType === 'template' && templateName) {
-    const { data } = await db
+    const lang = templateLanguage || 'en_US';
+    const { data: scopedTpl } = await db
       .from('message_templates')
       .select('*')
       .eq('account_id', accountId)
+      .eq('whatsapp_config_id', config.id)
       .eq('name', templateName)
-      .eq('language', templateLanguage || 'en_US')
+      .eq('language', lang)
       .maybeSingle();
+    let data = scopedTpl;
+    if (!data) {
+      const { data: fallbackTpl } = await db
+        .from('message_templates')
+        .select('*')
+        .eq('account_id', accountId)
+        .eq('name', templateName)
+        .eq('language', lang)
+        .limit(1)
+        .maybeSingle();
+      data = fallbackTpl;
+    }
     if (data && !isMessageTemplate(data)) {
       throw new SendMessageError(
         'template_malformed',

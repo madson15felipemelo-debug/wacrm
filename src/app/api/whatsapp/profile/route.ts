@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { uploadResumableMedia } from '@/lib/whatsapp/meta-api';
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config';
 
 const META_API_VERSION = 'v21.0';
 
@@ -29,7 +30,7 @@ function sanitizeVerifiedName(
 const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
 
-async function getAccountWhatsAppCredentials(requireWrite = false) {
+async function getAccountWhatsAppCredentials(requireWrite = false, configId?: string | null) {
   const supabase = await createClient();
   const {
     data: { user },
@@ -61,11 +62,11 @@ async function getAccountWhatsAppCredentials(requireWrite = false) {
     };
   }
 
-  const { data: config } = await supabase
-    .from('whatsapp_config')
-    .select('phone_number_id, waba_id, access_token')
-    .eq('account_id', profile.account_id)
-    .maybeSingle();
+  const config = await resolveWhatsAppConfig(supabase, {
+    accountId: profile.account_id,
+    configId,
+    columns: 'id, phone_number_id, waba_id, access_token',
+  });
 
   if (!config?.phone_number_id || !config?.access_token) {
     return {
@@ -87,6 +88,7 @@ async function getAccountWhatsAppCredentials(requireWrite = false) {
   return {
     supabase,
     accountId: profile.account_id as string,
+    configId: config.id,
     phoneNumberId: config.phone_number_id as string,
     wabaId: (config.waba_id as string | null) ?? null,
     accessToken,
@@ -138,9 +140,11 @@ async function resolveMetaAppId(accessToken: string): Promise<string> {
   return data.id;
 }
 
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const creds = await getAccountWhatsAppCredentials();
+    const { searchParams } = new URL(request.url);
+    const configId = searchParams.get('config_id');
+    const creds = await getAccountWhatsAppCredentials(false, configId);
     if ('error' in creds) {
       return NextResponse.json({ error: creds.error }, { status: creds.status });
     }
@@ -366,7 +370,9 @@ export async function GET() {
 
 export async function POST(request: Request) {
   try {
-    const creds = await getAccountWhatsAppCredentials(true);
+    const { searchParams } = new URL(request.url);
+    const configId = searchParams.get('config_id');
+    const creds = await getAccountWhatsAppCredentials(true, configId);
     if ('error' in creds) {
       return NextResponse.json({ error: creds.error }, { status: creds.status });
     }

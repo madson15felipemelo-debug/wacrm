@@ -16,12 +16,19 @@ const categoryColors: Record<string, string> = {
 
 interface Step1Props {
   selectedTemplate: MessageTemplate | null;
+  channelId?: string | null;
   onSelect: (template: MessageTemplate) => void;
   onNext: () => void;
   onBack: () => void;
 }
 
-export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack }: Step1Props) {
+export function Step1ChooseTemplate({
+  selectedTemplate,
+  channelId,
+  onSelect,
+  onNext,
+  onBack,
+}: Step1Props) {
   const t = useTranslations('Broadcasts.wizard');
   const [templates, setTemplates] = useState<MessageTemplate[]>([]);
   const [loading, setLoading] = useState(true);
@@ -29,16 +36,20 @@ export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack
 
   useEffect(() => {
     async function fetchTemplates() {
+      setLoading(true);
       try {
         const supabase = createClient();
-        // Only APPROVED templates can be sent via Meta — anything else
-        // would 400 at broadcast time. Hide them rather than letting
-        // the user pick a template that will fail.
-        const { data, error: fetchError } = await supabase
+        let query = supabase
           .from('message_templates')
           .select('*')
           .eq('status', 'APPROVED')
           .order('created_at', { ascending: false });
+
+        if (channelId) {
+          query = query.eq('whatsapp_config_id', channelId);
+        }
+
+        const { data, error: fetchError } = await query;
 
         if (fetchError) throw fetchError;
         setTemplates(data ?? []);
@@ -50,7 +61,7 @@ export function Step1ChooseTemplate({ selectedTemplate, onSelect, onNext, onBack
     }
 
     fetchTemplates();
-  }, []);
+  }, [channelId, t]);
 
   if (loading) {
     return (

@@ -73,7 +73,11 @@ function formatInt(value: number): string {
   return new Intl.NumberFormat('pt-BR').format(value || 0)
 }
 
-export function WhatsAppFinanceCard() {
+export function WhatsAppFinanceCard({
+  configId,
+}: {
+  configId?: string | null
+} = {}) {
   const [period, setPeriod] = useState<FinancePeriod>('month')
   const [data, setData] = useState<FinanceApiPayload | null>(null)
   const [loading, setLoading] = useState(true)
@@ -117,7 +121,10 @@ export function WhatsAppFinanceCard() {
   const fetchFinance = useCallback(async (selectedPeriod: FinancePeriod) => {
     setLoading(true)
     try {
-      const res = await fetch(`/api/whatsapp/finance?period=${selectedPeriod}`, {
+      const qs = configId
+        ? `period=${selectedPeriod}&config_id=${encodeURIComponent(configId)}`
+        : `period=${selectedPeriod}`
+      const res = await fetch(`/api/whatsapp/finance?${qs}`, {
         method: 'GET',
         cache: 'no-store',
       })

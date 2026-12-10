@@ -4,6 +4,11 @@ import { createClient } from '@/lib/supabase/server'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { submitMessageTemplate } from '@/lib/whatsapp/meta-api'
 import {
+  formatChannelName,
+  listAccountWhatsAppConfigs,
+  type ResolvedWhatsAppConfig,
+} from '@/lib/whatsapp/resolve-config'
+import {
   normalizeTemplatePayload,
   resolveWhatsAppUrlButtonsForMeta,
   validateTemplatePayload,
@@ -13,14 +18,10 @@ import { buildMetaTemplatePayload } from '@/lib/whatsapp/template-components'
 import { ensureImageHeaderHandle } from '@/lib/whatsapp/template-header-handle'
 import { normalizeStatus } from '@/lib/whatsapp/template-status-normalize'
 
-/**
- * Shared upsert payload builder — both the Meta-failure path and the
- * Meta-success path write nearly identical rows; dropping the shared
- * fields here means adding a column later only touches one spot.
- */
-function buildUpsertRow(
+function buildTemplateRow(
   accountId: string,
   userId: string,
+  whatsappConfigId: string | null,
   payload: TemplatePayload,
   extras: {
     status: 'DRAFT' | string
@@ -29,14 +30,9 @@ function buildUpsertRow(
   },
 ) {
   return {
-    // Account tenancy — required NOT NULL on message_templates as
-    // of migration 017. Without this an INSERT throws on the
-    // not-null constraint.
     account_id: accountId,
-    // Original author — kept as audit only. The unique index is
-    // still on (user_id, name, language) — see the upsert helper
-    // for the cross-teammate dedup follow-up.
     user_id: userId,
+    whatsapp_config_id: whatsappConfigId,
     name: payload.name,
     category: payload.category,
     language: payload.language,
@@ -51,43 +47,50 @@ function buildUpsertRow(
     status: extras.status,
     meta_template_id: extras.metaTemplateId,
     submission_error: extras.submissionError,
-    // Clear stale rejection_reason whenever we re-submit; the
-    // webhook will set it again if Meta still rejects.
-    rejection_reason: extras.submissionError ? null : null,
+    rejection_reason: null,
     last_submitted_at: new Date().toISOString(),
   }
 }
 
+/**
+ * Channel-scoped upsert: matches by (account_id, whatsapp_config_id, name, language)
+ * so two different BMs/WABAs in the same CRM can submit the same template name cleanly.
+ */
 async function upsertTemplateRow(
   supabase: SupabaseClient,
-  row: ReturnType<typeof buildUpsertRow>,
+  row: ReturnType<typeof buildTemplateRow>,
 ) {
-  // TODO(account-sharing): conflict target is still scoped to
-  // user_id. Once a follow-up migration drops the legacy unique
-  // index on (user_id, name, language) and adds (account_id,
-  // name, language), switch `onConflict` here so two teammates
-  // can't shadow each other's same-named template.
+  let query = supabase
+    .from('message_templates')
+    .select('id')
+    .eq('account_id', row.account_id)
+    .eq('name', row.name)
+    .eq('language', row.language)
+
+  if (row.whatsapp_config_id) {
+    query = query.eq('whatsapp_config_id', row.whatsapp_config_id)
+  } else {
+    query = query.is('whatsapp_config_id', null)
+  }
+
+  const { data: existing } = await query.maybeSingle()
+
+  if (existing?.id) {
+    return supabase
+      .from('message_templates')
+      .update(row)
+      .eq('id', existing.id)
+      .select()
+      .single()
+  }
+
   return supabase
     .from('message_templates')
-    .upsert(row, { onConflict: 'user_id,name,language' })
+    .insert(row)
     .select()
     .single()
 }
 
-/**
- * Submit a template to Meta for approval AND persist it locally.
- *
- * Auth → fetch whatsapp_config → validate → (DRY_RUN short-circuit) →
- * POST to Meta → upsert local row by (user_id, name, language) with
- * status, meta_template_id, sample_values, last_submitted_at.
- *
- * When WHATSAPP_TEMPLATES_DRY_RUN=true, we skip the network call and
- * insert a row with a synthetic `dry-run-<uuid>` meta_template_id so
- * CI / local dev can exercise the full UI without a real Meta App.
- *
- * On the Meta side this is a one-way trip — a row can only be
- * submitted; editing or deleting requires hsm_id and lives in PR 4.
- */
 export async function POST(request: Request) {
   try {
     const supabase = await createClient()
@@ -99,8 +102,6 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    // Resolve the caller's account_id — whatsapp_config + the
-    // message_templates row are account-scoped post-multi-user.
     const { data: profile } = await supabase
       .from('profiles')
       .select('account_id')
@@ -114,12 +115,17 @@ export async function POST(request: Request) {
       )
     }
 
-    let payload: TemplatePayload
+    let rawBody: TemplatePayload & {
+      whatsapp_config_id?: string | null
+      whatsapp_config_ids?: string[]
+    }
     try {
-      payload = (await request.json()) as TemplatePayload
+      rawBody = await request.json()
     } catch {
       return NextResponse.json({ error: 'Invalid JSON body.' }, { status: 400 })
     }
+
+    const { whatsapp_config_id, whatsapp_config_ids, ...payload } = rawBody
 
     if (payload.category === 'Authentication') {
       return NextResponse.json(
@@ -151,110 +157,199 @@ export async function POST(request: Request) {
       process.env.WHATSAPP_TEMPLATES_DRY_RUN === 'true' ||
       process.env.WHATSAPP_TEMPLATES_DRY_RUN === '1'
 
-    let metaTemplateId: string
-    let metaStatus: string
+    const allConfigs = await listAccountWhatsAppConfigs(supabase, accountId)
 
-    if (dryRun) {
-      metaTemplateId = `dry-run-${crypto.randomUUID()}`
-      metaStatus = 'PENDING'
-    } else {
-      const { data: config, error: configError } = await supabase
-        .from('whatsapp_config')
-        .select('*')
-        .eq('account_id', accountId)
-        .single()
-      if (configError || !config) {
+    // Determine target channels (supports 1 or multiple selected numbers/BMs)
+    const requestedIds = Array.isArray(whatsapp_config_ids) && whatsapp_config_ids.length > 0
+      ? Array.from(new Set(whatsapp_config_ids.filter(Boolean)))
+      : whatsapp_config_id
+        ? [whatsapp_config_id]
+        : []
+
+    let targetConfigs: ResolvedWhatsAppConfig[] = []
+    if (requestedIds.length > 0) {
+      targetConfigs = requestedIds
+        .map((id) => allConfigs.find((c) => c.id === id))
+        .filter((c): c is ResolvedWhatsAppConfig => Boolean(c))
+      if (targetConfigs.length === 0 && !dryRun) {
         return NextResponse.json(
-          {
-            error:
-              'WhatsApp not configured. Connect your WhatsApp Business account in Settings first.',
-          },
+          { error: 'O número/BM selecionado não foi encontrado nesta conta.' },
           { status: 400 },
         )
       }
+    } else if (allConfigs.length > 0) {
+      targetConfigs = [allConfigs[0]]
+    } else if (!dryRun) {
+      return NextResponse.json(
+        {
+          error:
+            'WhatsApp not configured. Connect your WhatsApp Business account in Settings first.',
+        },
+        { status: 400 },
+      )
+    }
+
+    // Dry-run fallback when no config exists
+    if (dryRun && targetConfigs.length === 0) {
+      const metaTemplateId = `dry-run-${crypto.randomUUID()}`
+      const { data: row, error: upsertErr } = await upsertTemplateRow(
+        supabase,
+        buildTemplateRow(accountId, user.id, null, payload, {
+          status: 'PENDING',
+          metaTemplateId,
+          submissionError: null,
+        }),
+      )
+      if (upsertErr) {
+        return NextResponse.json({ error: upsertErr.message }, { status: 500 })
+      }
+      return NextResponse.json({ success: true, template: row, dry_run: true })
+    }
+
+    const results: Array<{
+      config_id: string
+      channel_label: string
+      success: boolean
+      template?: unknown
+      error?: string
+    }> = []
+
+    for (const config of targetConfigs) {
+      const channelLabel = formatChannelName(config)
+      const perChannelPayload: TemplatePayload = {
+        ...payload,
+        buttons: payload.buttons ? payload.buttons.map((b) => ({ ...b })) : undefined,
+        sample_values: payload.sample_values
+          ? {
+              body: payload.sample_values.body ? [...payload.sample_values.body] : undefined,
+              header: payload.sample_values.header ? [...payload.sample_values.header] : undefined,
+            }
+          : undefined,
+      }
+
+      if (dryRun) {
+        const metaTemplateId = `dry-run-${crypto.randomUUID()}`
+        const { data: row, error: upsertErr } = await upsertTemplateRow(
+          supabase,
+          buildTemplateRow(accountId, user.id, config.id, perChannelPayload, {
+            status: 'PENDING',
+            metaTemplateId,
+            submissionError: null,
+          }),
+        )
+        results.push({
+          config_id: config.id,
+          channel_label: channelLabel,
+          success: !upsertErr,
+          template: row ?? undefined,
+          error: upsertErr?.message,
+        })
+        continue
+      }
+
       if (!config.waba_id) {
-        return NextResponse.json(
-          {
-            error:
-              'WABA (WhatsApp Business Account) ID missing. Re-connect your account in Settings.',
-          },
-          { status: 400 },
-        )
+        results.push({
+          config_id: config.id,
+          channel_label: channelLabel,
+          success: false,
+          error: `WABA ID ausente na linha "${channelLabel}". Reconfigure em Configurações → WhatsApp.`,
+        })
+        continue
       }
 
-      const accessToken = decrypt(config.access_token)
-
-      // Image headers need a Resumable-Upload handle (Meta rejects a
-      // plain URL at creation). Derive it from header_media_url before
-      // building the payload. Surfaces a 400 with an actionable message
-      // (missing META_APP_ID, unreachable URL, wrong type/size).
+      let accessToken: string
       try {
-        await ensureImageHeaderHandle(payload, accessToken)
-      } catch (e) {
-        return NextResponse.json(
-          { error: e instanceof Error ? e.message : 'Header image upload failed.' },
-          { status: 400 },
-        )
+        accessToken = decrypt(config.access_token)
+      } catch {
+        results.push({
+          config_id: config.id,
+          channel_label: channelLabel,
+          success: false,
+          error: `Não foi possível descriptografar o token da linha "${channelLabel}".`,
+        })
+        continue
       }
 
-      const metaPayload = buildMetaTemplatePayload(payload)
+      try {
+        await ensureImageHeaderHandle(perChannelPayload, accessToken)
+      } catch (e) {
+        results.push({
+          config_id: config.id,
+          channel_label: channelLabel,
+          success: false,
+          error: e instanceof Error ? e.message : 'Header image upload failed.',
+        })
+        continue
+      }
+
+      const metaPayload = buildMetaTemplatePayload(perChannelPayload)
       try {
         const meta = await submitMessageTemplate({
           wabaId: config.waba_id,
           accessToken,
           payload: metaPayload,
         })
-        metaTemplateId = meta.id
-        metaStatus = meta.status
+        const { data: row, error: upsertErr } = await upsertTemplateRow(
+          supabase,
+          buildTemplateRow(accountId, user.id, config.id, perChannelPayload, {
+            status: normalizeStatus(meta.status),
+            metaTemplateId: meta.id,
+            submissionError: null,
+          }),
+        )
+        if (upsertErr) {
+          results.push({
+            config_id: config.id,
+            channel_label: channelLabel,
+            success: false,
+            error: `Enviado à Meta mas falhou ao salvar localmente: ${upsertErr.message}`,
+          })
+        } else {
+          results.push({
+            config_id: config.id,
+            channel_label: channelLabel,
+            success: true,
+            template: row,
+          })
+        }
       } catch (e) {
         const message = e instanceof Error ? e.message : 'Meta submit failed.'
-        // Persist the failure so the user can retry; row stays DRAFT
-        // until they fix and re-submit.
         await upsertTemplateRow(
           supabase,
-          buildUpsertRow(accountId, user.id, payload, {
+          buildTemplateRow(accountId, user.id, config.id, perChannelPayload, {
             status: 'DRAFT',
             metaTemplateId: null,
             submissionError: message,
           }),
         )
-        const isRateLimit = /\b429\b/.test(message)
-        return NextResponse.json(
-          {
-            error: isRateLimit
-              ? 'Meta rate limit hit (100 template creates per hour). Try again later.'
-              : message,
-          },
-          { status: isRateLimit ? 429 : 502 },
-        )
+        results.push({
+          config_id: config.id,
+          channel_label: channelLabel,
+          success: false,
+          error: /\b429\b/.test(message)
+            ? 'Limite da Meta atingido (100 criações/hora). Tente mais tarde.'
+            : message,
+        })
       }
     }
 
-    const { data: row, error: upsertErr } = await upsertTemplateRow(
-      supabase,
-      buildUpsertRow(accountId, user.id, payload, {
-        status: normalizeStatus(metaStatus),
-        metaTemplateId,
-        submissionError: null,
-      }),
-    )
+    const succeeded = results.filter((r) => r.success)
+    const failed = results.filter((r) => !r.success)
 
-    if (upsertErr) {
-      // The submit succeeded on Meta's side but we failed to persist
-      // locally. That's a data-drift state — surface the meta_template_id
-      // so the user can recover via "Sync from Meta".
+    if (succeeded.length === 0) {
+      const firstErr = failed[0]?.error || 'Falha ao enviar template para a Meta.'
+      const isRateLimit = /100 cria|429/i.test(firstErr)
       return NextResponse.json(
-        {
-          error: `Submitted to Meta but failed to save locally: ${upsertErr.message}. Run "Sync from Meta" to recover.`,
-          meta_template_id: metaTemplateId,
-        },
-        { status: 500 },
+        { error: firstErr, results },
+        { status: isRateLimit ? 429 : 502 },
       )
     }
 
     return NextResponse.json({
-      success: true,
-      template: row,
+      success: failed.length === 0,
+      partial: failed.length > 0 && succeeded.length > 0,
+      template: succeeded[0].template,
+      results,
       dry_run: dryRun,
     })
   } catch (error) {

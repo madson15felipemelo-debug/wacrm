@@ -5,6 +5,7 @@ import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import { OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
 import {
   phoneVariants,
@@ -29,6 +30,7 @@ interface QueueRow {
   template_params: string[] | null
   broadcasts: {
     account_id: string
+    whatsapp_config_id?: string | null
     template_name: string
     template_language: string
   }
@@ -80,7 +82,7 @@ export async function GET(request: Request) {
   const { data: candidates, error: selectError } = await admin
     .from('broadcast_recipients')
     .select(
-      'id, broadcast_id, template_params, broadcasts!inner(account_id, template_name, template_language, status), contacts!inner(phone, opted_out_at)',
+      'id, broadcast_id, template_params, broadcasts!inner(account_id, whatsapp_config_id, template_name, template_language, status), contacts!inner(phone, opted_out_at)',
     )
     .eq('status', 'pending')
     .eq('broadcasts.status', 'sending')
@@ -175,14 +177,17 @@ async function sendOne(
     return false
   }
 
-  if (!sendContext.has(accountId)) {
-    const { data: config } = await admin
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', accountId)
-      .maybeSingle()
-    sendContext.set(
+  const configId = row.broadcasts.whatsapp_config_id ?? null
+  const ctxKey = `${accountId}|${configId ?? 'primary'}`
+
+  if (!sendContext.has(ctxKey)) {
+    const config = await resolveWhatsAppConfig(admin, {
       accountId,
+      configId,
+      columns: 'id, phone_number_id, access_token',
+    })
+    sendContext.set(
+      ctxKey,
       config
         ? {
             phoneNumberId: config.phone_number_id,
@@ -191,21 +196,34 @@ async function sendOne(
         : null,
     )
   }
-  const ctx = sendContext.get(accountId)
+  const ctx = sendContext.get(ctxKey)
   if (!ctx) {
     await markRecipient(admin, row.id, 'failed', null, 'WhatsApp not configured')
     return false
   }
 
-  const templateKey = `${accountId}|${row.broadcasts.template_name}|${row.broadcasts.template_language}`
+  const templateKey = `${ctxKey}|${row.broadcasts.template_name}|${row.broadcasts.template_language}`
   if (!templateCache.has(templateKey)) {
-    const { data: template } = await admin
+    let tplQuery = admin
       .from('message_templates')
       .select('*')
       .eq('account_id', accountId)
       .eq('name', row.broadcasts.template_name)
       .eq('language', row.broadcasts.template_language)
-      .maybeSingle()
+    if (configId) tplQuery = tplQuery.eq('whatsapp_config_id', configId)
+    const { data: scopedTpl } = await tplQuery.limit(1).maybeSingle()
+    let template = scopedTpl
+    if (!template && configId) {
+      const { data: fallbackTpl } = await admin
+        .from('message_templates')
+        .select('*')
+        .eq('account_id', accountId)
+        .eq('name', row.broadcasts.template_name)
+        .eq('language', row.broadcasts.template_language)
+        .limit(1)
+        .maybeSingle()
+      template = fallbackTpl
+    }
     templateCache.set(templateKey, template ?? null)
   }
   const template = templateCache.get(templateKey) as

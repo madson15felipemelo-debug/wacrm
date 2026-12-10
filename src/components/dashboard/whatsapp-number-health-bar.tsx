@@ -160,14 +160,21 @@ export function formatMessagingTier(tierRaw: string | undefined): string {
   }
 }
 
-export function WhatsAppNumberHealthBar() {
+export function WhatsAppNumberHealthBar({
+  configId,
+}: {
+  configId?: string | null;
+} = {}) {
   const [phones, setPhones] = useState<WhatsAppPhoneHealth[]>([]);
   const [loading, setLoading] = useState(true);
 
   const fetchHealth = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/whatsapp/profile', { cache: 'no-store' });
+      const url = configId
+        ? `/api/whatsapp/profile?config_id=${encodeURIComponent(configId)}`
+        : '/api/whatsapp/profile';
+      const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) {
         setPhones([]);
         return;
@@ -191,7 +198,7 @@ export function WhatsAppNumberHealthBar() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [configId]);
 
   useEffect(() => {
     void fetchHealth();

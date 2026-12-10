@@ -21,6 +21,7 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config';
 import {
   sanitizePhoneForMeta,
   isValidE164,
@@ -111,14 +112,8 @@ export async function createBroadcast(
     );
   }
 
-  // Config (fail fast + provides the audit trail owner already resolved
-  // by the caller). Meta send needs phone_number_id + decrypted token.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-  if (configError || !config) {
+  const config = await resolveWhatsAppConfig(db, { accountId });
+  if (!config) {
     throw new BroadcastError(
       'whatsapp_not_configured',
       'WhatsApp not configured. Please set up your WhatsApp integration first.',
@@ -127,15 +122,26 @@ export async function createBroadcast(
   }
   const accessToken = decrypt(config.access_token);
 
-  // Template row (once) for header/button components; guard a
-  // malformed local row rather than N identical opaque failures.
-  const { data: rawTemplateRow } = await db
+  const { data: scopedTemplateRow } = await db
     .from('message_templates')
     .select('*')
     .eq('account_id', accountId)
+    .eq('whatsapp_config_id', config.id)
     .eq('name', templateName)
     .eq('language', templateLanguage)
     .maybeSingle();
+  let rawTemplateRow = scopedTemplateRow;
+  if (!rawTemplateRow) {
+    const { data: fallbackTemplateRow } = await db
+      .from('message_templates')
+      .select('*')
+      .eq('account_id', accountId)
+      .eq('name', templateName)
+      .eq('language', templateLanguage)
+      .limit(1)
+      .maybeSingle();
+    rawTemplateRow = fallbackTemplateRow;
+  }
   if (rawTemplateRow && !isMessageTemplate(rawTemplateRow)) {
     throw new BroadcastError(
       'template_malformed',

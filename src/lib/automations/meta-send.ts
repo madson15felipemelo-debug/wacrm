@@ -5,6 +5,7 @@ import {
   engineSendInteractiveList,
 } from '@/lib/flows/meta-send'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import {
   sanitizePhoneForMeta,
   isValidE164,
@@ -131,12 +132,21 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     throw new Error(`contact phone invalid: ${contact.phone}`)
   }
 
-  const { data: config, error: configErr } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', input.accountId)
-    .single()
-  if (configErr || !config) {
+  let convConfigId: string | null = null
+  if (input.conversationId) {
+    const { data: convRow } = await db
+      .from('conversations')
+      .select('whatsapp_config_id')
+      .eq('id', input.conversationId)
+      .maybeSingle()
+    convConfigId = (convRow?.whatsapp_config_id as string | null) ?? null
+  }
+
+  const config = await resolveWhatsAppConfig(db, {
+    accountId: input.accountId,
+    configId: convConfigId,
+  })
+  if (!config) {
     throw new Error('WhatsApp not configured for this account')
   }
 

@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 
 const META_API_VERSION = 'v21.0'
 const META_API_BASE = `https://graph.facebook.com/${META_API_VERSION}`
@@ -152,11 +153,12 @@ export async function GET(request: NextRequest) {
     }
 
     if (profileRes.data?.account_id) {
-      const { data: waConfig } = await supabase
-        .from('whatsapp_config')
-        .select('waba_id, access_token')
-        .eq('account_id', profileRes.data.account_id)
-        .maybeSingle()
+      const configId = request.nextUrl.searchParams.get('config_id')
+      const waConfig = await resolveWhatsAppConfig(supabase, {
+        accountId: profileRes.data.account_id,
+        configId,
+        columns: 'id, waba_id, access_token',
+      })
 
       if (waConfig?.waba_id && waConfig?.access_token) {
         try {

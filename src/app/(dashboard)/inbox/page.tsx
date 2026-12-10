@@ -9,6 +9,10 @@ import {
   normalizeConversation,
 } from "@/lib/inbox/conversations";
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
+import {
+  formatChannelName,
+  type WhatsAppChannelSummary,
+} from "@/lib/whatsapp/resolve-config";
 import { useRealtime } from "@/hooks/use-realtime";
 import {
   ConversationList,
@@ -55,6 +59,7 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -176,41 +181,22 @@ function InboxPageInner() {
     }
   }, []);
 
-  // Check WhatsApp connection status on mount
+  // Load connected WhatsApp channels on mount (multi-number/BM safe)
   useEffect(() => {
     const checkConnection = async () => {
-      const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
-
-      if (!user) return;
-
-      // whatsapp_config is one-row-per-account post-multi-user, so
-      // the previous `.eq('user_id', user.id)` would miss the row
-      // for any teammate who didn't personally save the config —
-      // the "WhatsApp not connected" banner would show in the
-      // shared inbox even though the admin had it configured.
-      // Resolve account_id via the profile and query by that.
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("account_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      const accountId = profile?.account_id as string | undefined;
-      if (!accountId) {
+      try {
+        const res = await fetch("/api/whatsapp/config?list=true", {
+          cache: "no-store",
+        });
+        const data = await res.json().catch(() => ({}));
+        const list = Array.isArray(data.channels)
+          ? (data.channels as WhatsAppChannelSummary[])
+          : [];
+        setChannels(list);
+        setWhatsappConnected(list.some((c) => c.status === "connected"));
+      } catch {
         setWhatsappConnected(false);
-        return;
       }
-
-      const { data } = await supabase
-        .from("whatsapp_config")
-        .select("status")
-        .eq("account_id", accountId)
-        .maybeSingle();
-
-      setWhatsappConnected(data?.status === "connected");
     };
 
     checkConnection();
@@ -653,6 +639,7 @@ function InboxPageInner() {
             resyncToken={resyncToken}
             statusFilter={statusFilter}
             onStatusFilterChange={handleStatusFilterChange}
+            channels={channels}
           />
         </div>
 
@@ -686,6 +673,14 @@ function InboxPageInner() {
             onRefresh={handleManualRefresh}
             contactPanelOpen={contactPanelOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            channelLabel={
+              channels.length > 1 && activeConversation
+                ? formatChannelName(
+                    channels.find((c) => c.id === activeConversation.whatsapp_config_id) ??
+                      channels[0]
+                  )
+                : null
+            }
           />
         </div>
 

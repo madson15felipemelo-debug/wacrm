@@ -50,6 +50,8 @@ interface BroadcastPayload {
    * falls back to the template's stored URL only when this is empty.
    */
   headerMediaUrl?: string;
+  /** WhatsApp number/BM channel selected for this dispatch (Migration 048). */
+  whatsappConfigId?: string | null;
 }
 
 interface UseBroadcastSendingReturn {
@@ -401,6 +403,8 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             templateName: payload.template.name,
             templateLanguage: payload.template.language ?? 'en_US',
             storagePath: uploaded.path,
+            whatsappConfigId:
+              payload.whatsappConfigId ?? payload.template.whatsapp_config_id ?? null,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -423,11 +427,14 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
 
       // ── Step 2: Create broadcast row ──────────────────────────────
       setProgress(10);
+      const effectiveConfigId =
+        payload.whatsappConfigId ?? payload.template.whatsapp_config_id ?? null;
       const { data: broadcast, error: broadcastError } = await supabase
         .from('broadcasts')
         .insert({
           user_id: user.id,
           account_id: accountId,
+          ...(effectiveConfigId ? { whatsapp_config_id: effectiveConfigId } : {}),
           name: payload.name,
           template_name: payload.template.name,
           template_language: payload.template.language ?? 'en_US',
@@ -552,6 +559,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
               recipients: apiRecipients,
               template_name: payload.template.name,
               template_language: payload.template.language ?? 'en_US',
+              whatsapp_config_id: effectiveConfigId ?? undefined,
             }),
           });
 

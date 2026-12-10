@@ -199,6 +199,8 @@ export interface Conversation {
   /** Campanha / Assessoria de distribuição vinculada (Migration 045). */
   campaign_id?: string | null;
   campaign?: DistributionCampaign | null;
+  /** WhatsApp number/BM channel bound to this thread (Migration 048). */
+  whatsapp_config_id?: string | null;
 }
 
 // ============================================================
@@ -301,8 +303,17 @@ export interface MessageReaction {
 export interface WhatsAppConfig {
   id: string;
   user_id: string;
+  account_id?: string;
   phone_number_id: string;
   waba_id?: string;
+  /** Friendly channel label (e.g. "JM Consultoria") — Migration 048. */
+  label?: string | null;
+  /** Business Manager portfolio name for quick identification — Migration 048. */
+  bm_name?: string | null;
+  /** Formatted phone number returned by Meta (e.g. "+55 47 9605-2899") — Migration 048. */
+  display_phone?: string | null;
+  /** True for the account's default/primary channel — Migration 048. */
+  is_primary?: boolean;
   access_token: string;
   verify_token?: string;
   status: 'connected' | 'disconnected';
@@ -317,6 +328,8 @@ export interface WhatsAppConfig {
   subscribed_apps_at?: string;
   /** Last error from /register; cleared on success. */
   last_registration_error?: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 // Raw Meta status enum. We persist this verbatim from Meta (sync + webhook)
@@ -347,6 +360,8 @@ export interface TemplateSampleValues {
 export interface MessageTemplate {
   id: string;
   user_id: string;
+  /** Channel/WABA that owns this template (Migration 048). */
+  whatsapp_config_id?: string | null;
   name: string;
   category: 'Marketing' | 'Utility' | 'Authentication';
   language?: string;
@@ -416,6 +431,8 @@ export type RecipientStatus = 'pending' | 'sent' | 'delivered' | 'read' | 'repli
 export interface Broadcast {
   id: string;
   user_id: string;
+  /** WhatsApp number/BM channel that dispatched this broadcast (Migration 048). */
+  whatsapp_config_id?: string | null;
   name: string;
   template_name: string;
   template_language: string;

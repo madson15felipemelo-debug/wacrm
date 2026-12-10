@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import {
   buildTrackingButtonParams,
   type SendTimeParams,
@@ -109,6 +110,7 @@ export async function POST(request: Request) {
       template_name,
       template_language,
       template_params,
+      whatsapp_config_id,
     } = body
 
     // Normalize to a list of {phone, params} regardless of shape.
@@ -140,13 +142,12 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single()
+    const config = await resolveWhatsAppConfig(supabase, {
+      accountId,
+      configId: typeof whatsapp_config_id === 'string' ? whatsapp_config_id : null,
+    })
 
-    if (configError || !config) {
+    if (!config) {
       return NextResponse.json(
         {
           error:
@@ -158,18 +159,28 @@ export async function POST(request: Request) {
 
     const accessToken = decrypt(config.access_token)
 
-    // Load the template row once so sendTemplateMessage can build
-    // header + button components on each iteration. Loading inside
-    // the loop would N+1 against Supabase for every recipient.
-    // Guard against a malformed local row crashing every send in
-    // the loop with the same opaque TypeError — fail loudly once.
-    const { data: rawTemplateRow } = await supabase
+    // Load template row scoped to this channel/WABA (falling back for legacy rows)
+    const tplLang = template_language || 'en_US'
+    const { data: scopedTemplateRow } = await supabase
       .from('message_templates')
       .select('*')
       .eq('account_id', accountId)
+      .eq('whatsapp_config_id', config.id)
       .eq('name', template_name)
-      .eq('language', template_language || 'en_US')
+      .eq('language', tplLang)
       .maybeSingle()
+    let rawTemplateRow = scopedTemplateRow
+    if (!rawTemplateRow) {
+      const { data: fallbackTemplateRow } = await supabase
+        .from('message_templates')
+        .select('*')
+        .eq('account_id', accountId)
+        .eq('name', template_name)
+        .eq('language', tplLang)
+        .limit(1)
+        .maybeSingle()
+      rawTemplateRow = fallbackTemplateRow
+    }
     if (rawTemplateRow && !isMessageTemplate(rawTemplateRow)) {
       return NextResponse.json(
         {

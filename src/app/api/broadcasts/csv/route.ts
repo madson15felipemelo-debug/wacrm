@@ -6,6 +6,7 @@ import { fieldMatchKey, parseAudienceCsv } from '@/lib/broadcasts/csv-audience'
 import { findOptedOutPhones, OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
 import { brazilMobileVariants } from '@/lib/whatsapp/phone-utils'
 import { extractVariableIndices } from '@/lib/whatsapp/template-validators'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 
 export const maxDuration = 60
 
@@ -60,6 +61,10 @@ export async function POST(request: Request) {
         : 'en_US'
     const storagePath =
       typeof body?.storagePath === 'string' ? body.storagePath : ''
+    const whatsappConfigId =
+      typeof body?.whatsappConfigId === 'string' && body.whatsappConfigId
+        ? body.whatsappConfigId
+        : null
 
     if (!templateName) {
       return NextResponse.json({ error: 'Escolha um modelo.' }, { status: 400 })
@@ -72,11 +77,11 @@ export async function POST(request: Request) {
 
     const admin = supabaseAdmin()
 
-    const { data: config } = await admin
-      .from('whatsapp_config')
-      .select('id')
-      .eq('account_id', accountId)
-      .maybeSingle()
+    const config = await resolveWhatsAppConfig(admin, {
+      accountId,
+      configId: whatsappConfigId,
+      columns: 'id',
+    })
     if (!config) {
       return NextResponse.json(
         { error: 'Configure a conexão com o WhatsApp antes de disparar.' },
@@ -84,13 +89,26 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: template } = await admin
+    let tplQuery = admin
       .from('message_templates')
       .select('body_text')
       .eq('account_id', accountId)
       .eq('name', templateName)
       .eq('language', templateLanguage)
-      .maybeSingle()
+    if (config.id) tplQuery = tplQuery.eq('whatsapp_config_id', config.id)
+    const { data: scopedTemplate } = await tplQuery.limit(1).maybeSingle()
+    let template = scopedTemplate
+    if (!template) {
+      const { data: fallbackTemplate } = await admin
+        .from('message_templates')
+        .select('body_text')
+        .eq('account_id', accountId)
+        .eq('name', templateName)
+        .eq('language', templateLanguage)
+        .limit(1)
+        .maybeSingle()
+      template = fallbackTemplate
+    }
     if (!template) {
       return NextResponse.json(
         { error: 'Modelo não encontrado. Sincronize os modelos com a Meta.' },
@@ -306,6 +324,7 @@ export async function POST(request: Request) {
       .insert({
         account_id: accountId,
         user_id: user.id,
+        whatsapp_config_id: config.id,
         name: name || `CSV broadcast (${templateName})`,
         template_name: templateName,
         template_language: templateLanguage,

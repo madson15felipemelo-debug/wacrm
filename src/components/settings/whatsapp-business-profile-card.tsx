@@ -48,8 +48,15 @@ interface PhoneMeta {
   quota?: WhatsAppQuotaInfo;
 }
 
-export function WhatsAppBusinessProfileCard() {
+export function WhatsAppBusinessProfileCard({
+  configId,
+}: {
+  configId?: string | null;
+} = {}) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const profileApiUrl = configId
+    ? `/api/whatsapp/profile?config_id=${encodeURIComponent(configId)}`
+    : '/api/whatsapp/profile';
 
   const [loading, setLoading] = useState(true);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
@@ -69,7 +76,7 @@ export function WhatsAppBusinessProfileCard() {
   const loadProfile = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/whatsapp/profile', { cache: 'no-store' });
+      const res = await fetch(profileApiUrl, { cache: 'no-store' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         return;
@@ -119,7 +126,7 @@ export function WhatsAppBusinessProfileCard() {
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await fetch('/api/whatsapp/profile', {
+      const res = await fetch(profileApiUrl, {
         method: 'POST',
         body: formData,
       });
@@ -148,7 +155,7 @@ export function WhatsAppBusinessProfileCard() {
     e.preventDefault();
     setSavingProfile(true);
     try {
-      const res = await fetch('/api/whatsapp/profile', {
+      const res = await fetch(profileApiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -185,7 +192,7 @@ export function WhatsAppBusinessProfileCard() {
 
     setRequestingName(true);
     try {
-      const res = await fetch('/api/whatsapp/profile', {
+      const res = await fetch(profileApiUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

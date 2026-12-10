@@ -31,6 +31,7 @@ import {
   PanelRightOpen,
   PanelRightClose,
   AlarmClock,
+  Phone,
 } from "lucide-react";
 import { format, isToday, isYesterday, differenceInHours } from "date-fns";
 import { dateLocale } from "@/lib/date-locale";
@@ -118,6 +119,8 @@ interface MessageThreadProps {
    */
   contactPanelOpen?: boolean;
   onToggleContactPanel?: () => void;
+  /** Displayed as a subtle badge in the header when multiple WhatsApp numbers are connected. */
+  channelLabel?: string | null;
 }
 
 function formatDateSeparator(dateStr: string, t: ReturnType<typeof useTranslations>): string {
@@ -192,6 +195,7 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  channelLabel,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
   const tTimer = useTranslations("Inbox.sessionTimer");
@@ -979,6 +983,16 @@ export function MessageThread({
             <Clock className="h-3 w-3" />
             {sessionInfo.remaining}
           </Badge>
+          {channelLabel && (
+            <Badge
+              variant="outline"
+              className="hidden gap-1 border-primary/25 bg-primary/[0.06] text-[10px] font-medium text-primary md:inline-flex"
+              title={`Linha WhatsApp ativa nesta conversa: ${channelLabel}`}
+            >
+              <Phone className="h-2.5 w-2.5" />
+              {channelLabel}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -1305,6 +1319,7 @@ export function MessageThread({
         open={templateModalOpen}
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
+        whatsappConfigId={conversation.whatsapp_config_id}
       />
     </div>
   );

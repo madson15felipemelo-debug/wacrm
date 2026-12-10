@@ -5,6 +5,7 @@ import {
   getSubscribedApps,
   verifyPhoneNumber,
 } from '@/lib/whatsapp/meta-api'
+import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 
 /**
  * GET /api/whatsapp/config/verify-registration
@@ -28,8 +29,10 @@ import {
  * rather than a generic error toast. The combined `live` flag is
  * what the UI badges on.
  */
-export async function GET() {
+export async function GET(request: Request) {
   const supabase = await createClient()
+  const { searchParams } = new URL(request.url)
+  const configId = searchParams.get('config_id')
   const {
     data: { user },
     error: authError,
@@ -55,11 +58,10 @@ export async function GET() {
     })
   }
 
-  const { data: config } = await supabase
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .maybeSingle()
+  const config = await resolveWhatsAppConfig(supabase, {
+    accountId,
+    configId,
+  })
 
   if (!config) {
     return NextResponse.json({

@@ -34,6 +34,7 @@ interface TemplatePickerProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (template: MessageTemplate, values: TemplateSendValues) => void;
+  whatsappConfigId?: string | null;
 }
 
 function renderBodyPreview(body: string, params: string[]): string {
@@ -78,6 +79,7 @@ export function TemplatePicker({
   open,
   onOpenChange,
   onSelect,
+  whatsappConfigId,
 }: TemplatePickerProps) {
   const t = useTranslations("Inbox.templatePicker");
 
@@ -111,11 +113,17 @@ export function TemplatePicker({
       // user_id. Templates are account-owned, so filtering on the caller's
       // user_id hid templates that a teammate created — leaving them unable
       // to send approved templates in a shared account.
-      const { data, error } = await supabase
+      let query = supabase
         .from("message_templates")
         .select("*")
         .eq("status", "APPROVED")
         .order("created_at", { ascending: false });
+
+      if (whatsappConfigId) {
+        query = query.eq("whatsapp_config_id", whatsappConfigId);
+      }
+
+      const { data, error } = await query;
 
       if (cancelled) return;
       if (error) {
@@ -130,7 +138,7 @@ export function TemplatePicker({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, whatsappConfigId]);
 
   function resetSelection() {
     setSelected(null);
