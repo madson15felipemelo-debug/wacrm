@@ -128,7 +128,10 @@ export interface ExecutiveReportData {
     broadcastReplyRate: number
     broadcastClickRate: number
     totalConversations: number
+    humanAttendedTotal: number
     autoRetainedTotal: number
+    queueWaitingTotal: number
+    attendedRate: number
     autoRetentionRate: number
     avgWaitTmeLabel: string
     avgOperatorTmrLabel: string
@@ -1020,6 +1023,8 @@ export async function generateExecutiveReport(
     .sort((a, b) => b.count - a.count)
 
   const autoRetainedTotal = telemetryList.filter((t) => (t.usedBot || t.usedAi) && !t.usedHuman).length
+  const queueWaitingTotal = telemetryList.filter((t) => !t.usedHuman && !t.usedBot && !t.usedAi).length
+  const attendedTotal = totalHumanAttended + autoRetainedTotal
 
   return {
     generatedAt: new Date().toISOString(),
@@ -1035,7 +1040,10 @@ export async function generateExecutiveReport(
       broadcastReplyRate: safePct(totalReplied, Math.max(totalDelivered, totalSent)),
       broadcastClickRate: safePct(totalClicks, Math.max(totalDelivered, totalSent)),
       totalConversations: totalTel,
+      humanAttendedTotal: totalHumanAttended,
       autoRetainedTotal,
+      queueWaitingTotal,
+      attendedRate: safePct(attendedTotal, totalTel),
       autoRetentionRate: safePct(autoRetainedTotal, totalTel),
       avgWaitTmeLabel: globalWaitList.length > 0 ? formatDurationCompact(avgSec(globalWaitList)) : '—',
       avgOperatorTmrLabel: globalTmrList.length > 0 ? formatDurationCompact(avgSec(globalTmrList)) : '—',

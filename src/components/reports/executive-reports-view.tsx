@@ -26,6 +26,7 @@ import {
   Clock,
   Download,
   GitMerge,
+  MessagesSquare,
   Play,
   RefreshCw,
   TrendingUp,
@@ -460,13 +461,13 @@ export function ExecutiveReportsView({
           )}
         </div>
 
-        {/* KPI 2: Retenção no Automático */}
+        {/* KPI 2: Conversas Ativas & Atendimento */}
         <div className="flex flex-col justify-between rounded-xl border border-border bg-card p-4 shadow-2xs">
           <div className="flex items-center justify-between">
             <span className="text-xs font-medium text-muted-foreground">
-              Retenção no Automático (Robô / IA)
+              Conversas Ativas & Atendimento
             </span>
-            <Bot className="h-4 w-4 text-sky-500" />
+            <MessagesSquare className="h-4 w-4 text-sky-500" />
           </div>
           {showSkeleton ? (
             <div className="mt-2.5 space-y-2 animate-pulse">
@@ -477,18 +478,33 @@ export function ExecutiveReportsView({
             <>
               <div className="mt-2 flex items-baseline justify-between gap-2">
                 <span className="text-2xl font-bold tracking-tight text-foreground tabular-nums">
-                  {data ? formatPct(data.kpis.autoRetentionRate) : "—"}
+                  {data ? formatInt(data.kpis.totalConversations) : "—"}
                 </span>
                 {data && (
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    de {formatInt(data.kpis.totalConversations)} atend.
+                  <span className="font-mono text-xs font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                    {formatPct(data.kpis.attendedRate)} atendidas
                   </span>
                 )}
               </div>
               <p className="mt-1 text-[11px] text-muted-foreground tabular-nums">
-                {data && data.kpis.autoRetainedTotal > 0
-                  ? `${formatInt(data.kpis.autoRetainedTotal)} conversas conduzidas sem operador humano`
-                  : "Conversas conduzidas sem ocupar operador humano"}
+                {data ? (
+                  <>
+                    <strong className="font-semibold text-foreground/80">
+                      {formatInt(data.kpis.humanAttendedTotal)}
+                    </strong>{" "}
+                    {isSales ? "consultor" : "humano"} ·{" "}
+                    <strong className="font-semibold text-foreground/80">
+                      {formatInt(data.kpis.autoRetainedTotal)}
+                    </strong>{" "}
+                    Robô/IA ·{" "}
+                    <strong className="font-semibold text-foreground/80">
+                      {formatInt(data.kpis.queueWaitingTotal)}
+                    </strong>{" "}
+                    na fila
+                  </>
+                ) : (
+                  "Sem conversas no período"
+                )}
               </p>
             </>
           )}
