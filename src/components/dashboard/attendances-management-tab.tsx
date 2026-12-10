@@ -117,6 +117,8 @@ export function AttendancesManagementTab({
   const [slaFilter, setSlaFilter] = useState<SlaFilter>("all");
   const [portfolioFilter, setPortfolioFilter] = useState("all");
   const [waitingFilter, setWaitingFilter] = useState<WaitingFilter>("all");
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 50;
 
   const [isTransferOpen, setIsTransferOpen] = useState(false);
   const [transferItem, setTransferItem] = useState<AttendanceDetailRow | null>(null);
@@ -185,14 +187,24 @@ export function AttendancesManagementTab({
     return result;
   }, [attendancesList, search, sortBy, slaFilter, portfolioFilter, waitingFilter]);
 
+  const totalPages = Math.max(1, Math.ceil(processed.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const visibleRows = useMemo(() => {
+    const startIdx = (safePage - 1) * PAGE_SIZE;
+    return processed.slice(startIdx, startIdx + PAGE_SIZE);
+  }, [processed, safePage]);
+
+  useEffect(() => {
+    setPage(1);
+  }, [search, sortBy, slaFilter, portfolioFilter, waitingFilter, attendancesList.length]);
+
   const stats = useMemo(() => {
     const total = attendancesList.length;
-    const critical = attendancesList.filter(
-      (a) => a.waitingTarget === "operator" && a.slaStatus === "critical",
-    ).length;
-    const waitingOperator = attendancesList.filter((a) => a.waitingTarget === "operator").length;
+    const operatorPending = attendancesList.filter((a) => a.waitingTarget === "operator");
+    const critical = operatorPending.filter((a) => a.slaStatus === "critical").length;
+    const waitingOperator = operatorPending.length;
     const waitingClient = attendancesList.filter((a) => a.waitingTarget === "client").length;
-    const maxWaitMinutes = Math.max(...attendancesList.map((a) => a.waitingMinutes), 0);
+    const maxWaitMinutes = Math.max(...operatorPending.map((a) => a.waitingMinutes), 0);
 
     return {
       total,
@@ -459,9 +471,9 @@ export function AttendancesManagementTab({
             <Clock className="h-4 w-4 text-muted-foreground" />
           </div>
           <p className="mt-2 text-2xl font-semibold font-mono text-foreground">
-            {formatDurationCompact(stats.maxWaitMinutes)}
+            {stats.waitingOperator === 0 ? "Em dia" : formatDurationCompact(stats.maxWaitMinutes)}
           </p>
-          <p className="mt-0.5 text-[11px] text-muted-foreground">Tempo máximo atual</p>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">Aguardando equipe</p>
         </div>
       </div>
 
@@ -600,7 +612,7 @@ export function AttendancesManagementTab({
                     </td>
                   </tr>
                 ) : (
-                  processed.map((item) => (
+                  visibleRows.map((item) => (
                     <tr
                       key={item.id}
                       className="transition-colors hover:bg-muted/30"
@@ -696,6 +708,38 @@ export function AttendancesManagementTab({
               </tbody>
             </table>
           </div>
+          {processed.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
+              <span className="font-mono">
+                Exibindo {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, processed.length)} de {processed.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="h-7 px-2.5 text-xs cursor-pointer"
+                >
+                  Anterior
+                </Button>
+                <span className="font-mono text-[11px]">
+                  {safePage} / {totalPages}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="h-7 px-2.5 text-xs cursor-pointer"
+                >
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
         </CardContent>
       </Card>
 

@@ -85,6 +85,7 @@ export interface LiveQueueItem {
   id: string;
   conversationId: string;
   slaStatus: 'good' | 'warning' | 'critical';
+  waitingTarget?: 'operator' | 'client';
   campaignName: string;
   clientName: string;
   contactPhone: string;
@@ -99,6 +100,7 @@ export interface LiveHumanAttendance {
   id: string;
   conversationId: string;
   slaStatus: 'good' | 'warning' | 'critical';
+  waitingTarget?: 'operator' | 'client';
   campaignName: string;
   startedAt: string;
   agentName: string;
@@ -301,6 +303,32 @@ function formatHms(sec: number): string {
   return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
 }
 
+function formatCompactDateTime(ms: number, nowDate: Date): string {
+  const d = new Date(ms);
+  const sameDay =
+    d.getFullYear() === nowDate.getFullYear() &&
+    d.getMonth() === nowDate.getMonth() &&
+    d.getDate() === nowDate.getDate();
+  const time = d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  if (sameDay) return `Hoje, ${time}`;
+  const dayMonth = d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  return `${dayMonth} ${time}`;
+}
+
+function formatCompactWaitSeconds(sec: number): string {
+  if (sec < 60) return formatSeconds(sec);
+  const mins = Math.floor(sec / 60);
+  if (mins < 60) return `${mins}m`;
+  if (mins < 1440) {
+    const h = Math.floor(mins / 60);
+    const remM = mins % 60;
+    return remM > 0 ? `${h}h ${remM}m` : `${h}h`;
+  }
+  const d = Math.floor(mins / 1440);
+  const remH = Math.floor((mins % 1440) / 60);
+  return remH > 0 ? `${d}d ${remH}h` : `${d}d`;
+}
+
 function getInitials(name: string): string {
   return (
     name
@@ -350,7 +378,7 @@ export async function loadOperationalDashboardData(
       db
         .from('conversations')
         .select(
-          'id, status, assigned_agent_id, campaign_id, contact_id, last_message_text, last_message_at, created_at, updated_at, contact:contacts(id, name, phone)'
+          'id, status, assigned_agent_id, campaign_id, contact_id, last_message_text, last_message_from, last_message_at, created_at, updated_at, contact:contacts(id, name, phone)'
         )
         .gte('updated_at', startDate)
         .lte('updated_at', endDate)
@@ -799,25 +827,23 @@ export async function loadOperationalDashboardData(
     const slaStatus: 'good' | 'warning' | 'critical' =
       waitingMinutes >= 15 ? 'critical' : waitingMinutes >= 5 ? 'warning' : 'good';
 
+    const effectiveSenderType = lastMsg?.sender_type || c.last_message_from;
     const lastSender: 'client' | 'agent' | 'bot' =
-      lastMsg?.sender_type === 'customer'
+      effectiveSenderType === 'customer'
         ? 'client'
-        : lastMsg?.sender_type === 'bot'
+        : effectiveSenderType === 'bot'
         ? 'bot'
         : 'agent';
+    const waitingTarget: 'operator' | 'client' =
+      lastSender === 'client' ? 'operator' : 'client';
 
     if (lastSender === 'client') {
       waitingResponsesCount++;
     }
 
-    const lastMessageAtFormatted = new Date(lastInteractionTimeMs).toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    const startedAtFormatted = new Date(createdTimeMs).toLocaleTimeString('pt-BR', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
+    const nowDate = new Date(nowMs);
+    const lastMessageAtFormatted = formatCompactDateTime(lastInteractionTimeMs, nowDate);
+    const startedAtFormatted = formatCompactDateTime(createdTimeMs, nowDate);
 
     if (!c.assigned_agent_id) {
       const channelType: 'robot' | 'queue' = c.campaign_id ? 'queue' : 'robot';
@@ -828,14 +854,15 @@ export async function loadOperationalDashboardData(
         id: c.id,
         conversationId: c.id,
         slaStatus,
+        waitingTarget,
         campaignName,
         clientName: contactName,
         contactPhone,
         cpf,
-        waitingTime: formatHms(waitingSeconds),
+        waitingTime: formatCompactWaitSeconds(waitingSeconds),
         waitingSeconds,
         currentChannel: channelType,
-        priority: slaStatus === 'critical' ? 'Alta' : 'Normal',
+        priority: waitingTarget === 'operator' && slaStatus === 'critical' ? 'Alta' : 'Normal',
       });
     } else {
       inHumanCount++;
@@ -846,6 +873,7 @@ export async function loadOperationalDashboardData(
         id: c.id,
         conversationId: c.id,
         slaStatus,
+        waitingTarget,
         campaignName,
         startedAt: startedAtFormatted,
         agentName,
@@ -854,7 +882,7 @@ export async function loadOperationalDashboardData(
         clientName: contactName,
         contactPhone,
         lastInteraction: lastSender === 'client' ? 'client' : 'agent',
-        lastMessageTime: formatSeconds(waitingSeconds),
+        lastMessageTime: formatCompactWaitSeconds(waitingSeconds),
         statusTabulation: c.status === 'pending' ? 'Pendente' : 'Em Atendimento',
       });
     }

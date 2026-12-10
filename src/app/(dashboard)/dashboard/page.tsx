@@ -288,11 +288,17 @@ export default function DashboardPage() {
 
   const filteredAttendances = useMemo(() => {
     if (!operationalData) return []
-    if (filters.campaign === 'all') return operationalData.attendances
-    return operationalData.attendances.filter((a) =>
-      a.campaignName.toLowerCase().includes(filters.campaign.toLowerCase())
-    )
-  }, [operationalData, filters.campaign])
+    let items = operationalData.attendances
+    if (filters.campaign !== 'all') {
+      items = items.filter((a) =>
+        a.campaignName.toLowerCase().includes(filters.campaign.toLowerCase())
+      )
+    }
+    if (filters.channelType !== 'all') {
+      items = items.filter((a) => a.assignedType === filters.channelType)
+    }
+    return items
+  }, [operationalData, filters.campaign, filters.channelType])
 
   return (
     <div className="space-y-6">

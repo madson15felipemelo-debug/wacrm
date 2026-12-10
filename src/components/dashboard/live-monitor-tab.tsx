@@ -43,9 +43,31 @@ export function LiveMonitorTab({
   const isSales = mode === "sales";
   const router = useRouter();
   const [activeSubView, setActiveSubView] = useState<"queue" | "human">("queue");
+  const [queuePage, setQueuePage] = useState(1);
+  const QUEUE_PAGE_SIZE = 50;
+  const totalQueuePages = Math.max(1, Math.ceil(liveQueue.length / QUEUE_PAGE_SIZE));
+  const safeQueuePage = Math.min(queuePage, totalQueuePages);
+  const visibleQueue = liveQueue.slice(
+    (safeQueuePage - 1) * QUEUE_PAGE_SIZE,
+    safeQueuePage * QUEUE_PAGE_SIZE,
+  );
 
-  const getSlaWaitBadge = (status: "good" | "warning" | "critical", waitingSeconds: number) => {
+  const getSlaWaitBadge = (
+    status: "good" | "warning" | "critical",
+    waitingSeconds: number,
+    waitingTarget?: "operator" | "client",
+  ) => {
     const duration = formatDurationCompact(Math.round(waitingSeconds / 60));
+    if (waitingTarget === "client") {
+      return (
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border bg-muted/50 px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+          <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60" />
+          <span>Sem retorno</span>
+          <span className="opacity-45">·</span>
+          <span className="font-semibold text-foreground/80">{duration}</span>
+        </span>
+      );
+    }
     switch (status) {
       case "good":
         return (
@@ -77,7 +99,18 @@ export function LiveMonitorTab({
     }
   };
 
-  const getSlaBadge = (status: "good" | "warning" | "critical") => {
+  const getSlaBadge = (
+    status: "good" | "warning" | "critical",
+    waitingTarget?: "operator" | "client",
+  ) => {
+    if (waitingTarget === "client") {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground font-medium text-[11px]">
+          <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/60" />
+          Sem retorno
+        </span>
+      );
+    }
     switch (status) {
       case "good":
         return (
@@ -327,10 +360,10 @@ export function LiveMonitorTab({
                       </td>
                     </tr>
                   ) : (
-                    liveQueue.map((item) => (
+                    visibleQueue.map((item) => (
                       <tr key={item.id} className="transition-colors hover:bg-muted/30">
                         <td className="py-3 pl-6 pr-3">
-                          {getSlaWaitBadge(item.slaStatus, item.waitingSeconds)}
+                          {getSlaWaitBadge(item.slaStatus, item.waitingSeconds, item.waitingTarget)}
                         </td>
 
                         <td className="px-3 py-3">
@@ -383,6 +416,38 @@ export function LiveMonitorTab({
                   )}
                 </tbody>
               </table>
+              {liveQueue.length > QUEUE_PAGE_SIZE && (
+                <div className="flex items-center justify-between border-t border-border/60 px-6 py-3 text-xs text-muted-foreground">
+                  <span className="font-mono">
+                    Exibindo {(safeQueuePage - 1) * QUEUE_PAGE_SIZE + 1}–{Math.min(safeQueuePage * QUEUE_PAGE_SIZE, liveQueue.length)} de {liveQueue.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={safeQueuePage <= 1}
+                      onClick={() => setQueuePage((p) => Math.max(1, p - 1))}
+                      className="h-7 px-2.5 text-xs cursor-pointer"
+                    >
+                      Anterior
+                    </Button>
+                    <span className="font-mono text-[11px]">
+                      {safeQueuePage} / {totalQueuePages}
+                    </span>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={safeQueuePage >= totalQueuePages}
+                      onClick={() => setQueuePage((p) => Math.min(totalQueuePages, p + 1))}
+                      className="h-7 px-2.5 text-xs cursor-pointer"
+                    >
+                      Próxima
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -457,7 +522,7 @@ export function LiveMonitorTab({
                           </Badge>
                         </td>
 
-                        <td className="px-3 py-3">{getSlaBadge(att.slaStatus)}</td>
+                        <td className="px-3 py-3">{getSlaBadge(att.slaStatus, att.waitingTarget)}</td>
 
                         <td className="py-3 pl-3 pr-6 text-right">
                           <Button
