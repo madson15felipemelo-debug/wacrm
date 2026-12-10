@@ -1,6 +1,23 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { formatSeconds } from '@/lib/dashboard/operational-queries'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+
+function formatIntBr(n: number): string {
+  return Math.round(n).toLocaleString('pt-BR')
+}
+
+function formatDurationCompact(totalSeconds: number): string {
+  const sec = Math.max(0, Math.round(totalSeconds))
+  if (sec < 60) return `${sec}s`
+  const totalMin = Math.floor(sec / 60)
+  const remSec = sec % 60
+  if (totalMin < 60) return remSec > 0 ? `${totalMin}m ${remSec}s` : `${totalMin}m`
+  const totalHours = Math.floor(totalMin / 60)
+  const remMin = totalMin % 60
+  if (totalHours < 24) return remMin > 0 ? `${totalHours}h ${remMin}m` : `${totalHours}h`
+  const days = Math.floor(totalHours / 24)
+  const remHours = totalHours % 24
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`
+}
 
 export interface ExecutiveDailyRow {
   dateKey: string
@@ -65,7 +82,7 @@ export interface CampaignComparisonRow {
 export interface ChannelEfficiencyRow {
   channelKey: string
   channelLabel: string
-  badgeTone: 'success' | 'primary' | 'info' | 'warning'
+  badgeTone: 'success' | 'primary' | 'info' | 'warning' | 'neutral'
   conversationsCount: number
   sharePercent: number
   avgMessagesCount: number
@@ -103,9 +120,15 @@ export interface ExecutiveReportData {
   endDate: string
   kpis: {
     totalBroadcastSent: number
+    totalBroadcastDelivered: number
+    totalBroadcastRead: number
+    totalBroadcastReplied: number
+    totalBroadcastClicks: number
     broadcastDeliveryRate: number
     broadcastReplyRate: number
+    broadcastClickRate: number
     totalConversations: number
+    autoRetainedTotal: number
     autoRetentionRate: number
     avgWaitTmeLabel: string
     avgOperatorTmrLabel: string
@@ -155,8 +178,34 @@ export async function generateExecutiveReport(
   }
 ): Promise<ExecutiveReportData> {
   const { startDate, endDate, campaignId } = params
-  const startIso = new Date(`${startDate}T00:00:00`).toISOString()
+  const startMs = new Date(`${startDate}T00:00:00`).getTime()
+  const startIso = new Date(startMs).toISOString()
   const endIso = new Date(`${endDate}T23:59:59.999`).toISOString()
+
+  const fetchRecipientsWithClicks = async () => {
+    const withClicks = await fetchAllRows((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select('id, status, sent_at, delivered_at, read_at, replied_at, clicked_at, click_count, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    )
+    if (!withClicks.error) return withClicks
+    // Graceful fallback if migration 046 is not applied in an environment
+    return fetchAllRows((from, to) =>
+      db
+        .from('broadcast_recipients')
+        .select('id, status, sent_at, delivered_at, read_at, replied_at, created_at')
+        .gte('created_at', startIso)
+        .lte('created_at', endIso)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, to)
+    )
+  }
 
   const [
     profilesRes,
@@ -194,7 +243,7 @@ export async function generateExecutiveReport(
       db
         .from('messages')
         .select('id, conversation_id, sender_type, sender_id, ai_generated, created_at')
-        .gte('created_at', new Date(new Date(startIso).getTime() - 86400000 * 2).toISOString())
+        .gte('created_at', new Date(startMs - 86400000 * 2).toISOString())
         .lte('created_at', endIso)
         .order('created_at', { ascending: true })
         .order('id', { ascending: true })
@@ -250,16 +299,7 @@ export async function generateExecutiveReport(
         .order('id', { ascending: false })
         .range(from, to)
     ),
-    fetchAllRows((from, to) =>
-      db
-        .from('broadcast_recipients')
-        .select('id, status, sent_at, delivered_at, read_at, replied_at, created_at')
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .order('id', { ascending: false })
-        .range(from, to)
-    ),
+    fetchRecipientsWithClicks(),
   ])
 
   const profileMap = new Map<string, string>()
@@ -533,13 +573,23 @@ export async function generateExecutiveReport(
     return d
   }
 
-  for (const b of (broadcastsRes.data ?? []) as any[]) {
-    const day = ensureDay(toLocalDayKey(b.created_at))
-    day.broadcastSent += Number(b.sent_count || 0)
+  const broadcastsList = (broadcastsRes.data ?? []) as any[]
+  const recipsList = (recipsRes.data ?? []) as any[]
+
+  if (recipsList.length > 0) {
+    for (const r of recipsList) {
+      const day = ensureDay(toLocalDayKey(r.sent_at || r.created_at))
+      day.broadcastSent++
+    }
+  } else {
+    for (const b of broadcastsList) {
+      const day = ensureDay(toLocalDayKey(b.created_at))
+      day.broadcastSent += Number(b.sent_count || 0)
+    }
   }
 
   for (const m of allMsgs) {
-    if (m.created_at < startIso) continue
+    if (new Date(m.created_at).getTime() < startMs) continue
     const day = ensureDay(toLocalDayKey(m.created_at))
     if (m.sender_type === 'customer') {
       day.inboundReplies++
@@ -574,9 +624,9 @@ export async function generateExecutiveReport(
         retainedAutoCount: d.retainedAutoConvs.size,
         humanAttendedCount: d.humanConvs.size,
         avgWaitTmeSec: wSec,
-        avgWaitTmeLabel: wSec > 0 ? formatSeconds(wSec) : '—',
+        avgWaitTmeLabel: wSec > 0 ? formatDurationCompact(wSec) : '—',
         avgOperatorTmrSec: rSec,
-        avgOperatorTmrLabel: rSec > 0 ? formatSeconds(rSec) : '—',
+        avgOperatorTmrLabel: rSec > 0 ? formatDurationCompact(rSec) : '—',
         closedCount: d.closedConvs,
         positiveOutcomesCount: d.positiveOutcomes,
       }
@@ -655,21 +705,21 @@ export async function generateExecutiveReport(
   // =========================================================================
   // BLOCO 2B: FUNIL DE MATURAÇÃO DA AÇÃO & TEMPO DE REAÇÃO PÓS-DISPARO
   // =========================================================================
-  const broadcastsList = (broadcastsRes.data ?? []) as any[]
-  const recipsList = (recipsRes.data ?? []) as any[]
-
   const totalSent = Math.max(
     broadcastsList.reduce((acc, b) => acc + Number(b.sent_count || 0), 0),
     recipsList.length
   )
   const totalDelivered = Math.max(
     broadcastsList.reduce((acc, b) => acc + Number(b.delivered_count || 0), 0),
-    recipsList.filter((r) => ['delivered', 'read', 'replied'].includes(r.status)).length
+    recipsList.filter((r) => ['delivered', 'read', 'replied'].includes(r.status) || r.delivered_at).length
   )
   const totalRead = Math.max(
     broadcastsList.reduce((acc, b) => acc + Number(b.read_count || 0), 0),
     recipsList.filter((r) => ['read', 'replied'].includes(r.status) || r.read_at).length
   )
+  const totalClicks = recipsList.filter(
+    (r) => Boolean(r.clicked_at) || Number(r.click_count || 0) > 0
+  ).length
   const totalReplied = Math.max(
     broadcastsList.reduce((acc, b) => acc + Number(b.replied_count || 0), 0),
     telemetryList.filter((t) => t.customerMsgs > 0).length
@@ -681,12 +731,13 @@ export async function generateExecutiveReport(
   const funnelTop = Math.max(totalSent, telemetryList.length, 1)
   const rawSteps = [
     { step: 1, label: 'Disparos / Acionamentos Enviados', count: totalSent || telemetryList.length },
-    { step: 2, label: 'Entregues no Aparelho (Meta)', count: totalDelivered || telemetryList.length },
+    { step: 2, label: 'Entregues no Aparelho (Meta)', count: totalSent > 0 ? totalDelivered : telemetryList.length },
     { step: 3, label: 'Visualizados pelo Devedor (Lidos)', count: totalRead },
-    { step: 4, label: 'Devedores que Responderam', count: totalReplied },
-    { step: 5, label: 'Triados por Robô / Agente de IA', count: totalTriagedAuto },
-    { step: 6, label: 'Atendidos por Operador Humano', count: totalHumanAttended },
-    { step: 7, label: 'Desfecho Positivo (Acordo / Promessa)', count: totalPositiveOutcomes },
+    { step: 4, label: 'Cliques no Botão URL', count: totalClicks },
+    { step: 5, label: 'Devedores que Responderam', count: totalReplied },
+    { step: 6, label: 'Triados por Robô / Agente de IA', count: totalTriagedAuto },
+    { step: 7, label: 'Atendidos por Operador Humano', count: totalHumanAttended },
+    { step: 8, label: 'Desfecho Positivo (Acordo / Promessa)', count: totalPositiveOutcomes },
   ]
 
   const actionFunnel: ActionFunnelStage[] = rawSteps.map((s, idx) => {
@@ -780,8 +831,8 @@ export async function generateExecutiveReport(
         cpfsTriaged: cpfsByCamp.get(cid) || 0,
         totalConversations: totalC,
         autoRetainedPercent: safePct(autoOnly, totalC),
-        avgTmeLabel: wArr.length > 0 ? formatSeconds(avgSec(wArr)) : '—',
-        avgTmrLabel: rArr.length > 0 ? formatSeconds(avgSec(rArr)) : '—',
+        avgTmeLabel: wArr.length > 0 ? formatDurationCompact(avgSec(wArr)) : '—',
+        avgTmrLabel: rArr.length > 0 ? formatDurationCompact(avgSec(rArr)) : '—',
         promisesCount: promises,
         agreementsCount: agreements,
         positiveConversionPercent: safePct(positives, totalC),
@@ -796,8 +847,9 @@ export async function generateExecutiveReport(
   const channelGroups: {
     key: string
     label: string
-    tone: 'success' | 'primary' | 'info' | 'warning'
+    tone: 'success' | 'primary' | 'info' | 'warning' | 'neutral'
     filter: (t: ConvTelemetry) => boolean
+    omitWhenEmpty?: boolean
   }[] = [
     {
       key: 'bot_only',
@@ -823,34 +875,44 @@ export async function generateExecutiveReport(
       tone: 'warning',
       filter: (t) => t.usedHuman && !t.usedBot && !t.usedAi,
     },
+    {
+      key: 'queue_waiting',
+      label: 'Aguardando na Fila (Sem Atendimento)',
+      tone: 'neutral',
+      filter: (t) => !t.usedHuman && !t.usedBot && !t.usedAi,
+      omitWhenEmpty: true,
+    },
   ]
 
-  const channelsEfficiency: ChannelEfficiencyRow[] = channelGroups.map((cg) => {
-    const items = telemetryList.filter(cg.filter)
-    const count = items.length
-    const msgAvg =
-      count > 0
-        ? Math.round(
-            items.reduce((acc, i) => acc + i.humanMsgs + i.botMsgs + i.aiMsgs + i.customerMsgs, 0) / count
-          )
-        : 0
-    const durArr = items.filter((i) => i.totalDurationSec > 0).map((i) => i.totalDurationSec)
-    const closed = items.filter((i) => i.conv.status === 'closed').length
-    const pos = items.filter((i) => i.isPositiveOutcome).length
+  const channelsEfficiency: ChannelEfficiencyRow[] = channelGroups
+    .map((cg) => {
+      const items = telemetryList.filter(cg.filter)
+      const count = items.length
+      if (cg.omitWhenEmpty && count === 0) return null
+      const msgAvg =
+        count > 0
+          ? Math.round(
+              items.reduce((acc, i) => acc + i.humanMsgs + i.botMsgs + i.aiMsgs + i.customerMsgs, 0) / count
+            )
+          : 0
+      const durArr = items.filter((i) => i.totalDurationSec > 0).map((i) => i.totalDurationSec)
+      const closed = items.filter((i) => i.conv.status === 'closed').length
+      const pos = items.filter((i) => i.isPositiveOutcome).length
 
-    return {
-      channelKey: cg.key,
-      channelLabel: cg.label,
-      badgeTone: cg.tone,
-      conversationsCount: count,
-      sharePercent: safePct(count, totalTel),
-      avgMessagesCount: msgAvg,
-      avgDurationLabel: durArr.length > 0 ? formatSeconds(avgSec(durArr)) : '—',
-      closedCount: closed,
-      positiveOutcomesCount: pos,
-      positiveRatePercent: safePct(pos, count),
-    }
-  })
+      return {
+        channelKey: cg.key,
+        channelLabel: cg.label,
+        badgeTone: cg.tone,
+        conversationsCount: count,
+        sharePercent: safePct(count, totalTel),
+        avgMessagesCount: msgAvg,
+        avgDurationLabel: durArr.length > 0 ? formatDurationCompact(avgSec(durArr)) : '—',
+        closedCount: closed,
+        positiveOutcomesCount: pos,
+        positiveRatePercent: safePct(pos, count),
+      }
+    })
+    .filter((row): row is ChannelEfficiencyRow => row !== null)
 
   // Flow breakdown
   const runsByFlow = new Map<string, any[]>()
@@ -879,7 +941,7 @@ export async function generateExecutiveReport(
       for (const [nKey, nCount] of nodeFreq.entries()) {
         if (nCount > topNodeMax) {
           topNodeMax = nCount
-          topStopNode = `${nKey} (${nCount}x)`
+          topStopNode = `${nKey} (${formatIntBr(nCount)}x)`
         }
       }
 
@@ -941,7 +1003,7 @@ export async function generateExecutiveReport(
       for (const [opName, c] of info.opCounts.entries()) {
         if (c > maxC) {
           maxC = c
-          topOp = `${opName} (${c})`
+          topOp = `${opName} (${formatIntBr(c)})`
         }
       }
       return {
@@ -965,12 +1027,18 @@ export async function generateExecutiveReport(
     endDate,
     kpis: {
       totalBroadcastSent: totalSent,
+      totalBroadcastDelivered: totalDelivered,
+      totalBroadcastRead: totalRead,
+      totalBroadcastReplied: totalReplied,
+      totalBroadcastClicks: totalClicks,
       broadcastDeliveryRate: safePct(totalDelivered, totalSent),
       broadcastReplyRate: safePct(totalReplied, Math.max(totalDelivered, totalSent)),
+      broadcastClickRate: safePct(totalClicks, Math.max(totalDelivered, totalSent)),
       totalConversations: totalTel,
+      autoRetainedTotal,
       autoRetentionRate: safePct(autoRetainedTotal, totalTel),
-      avgWaitTmeLabel: globalWaitList.length > 0 ? formatSeconds(avgSec(globalWaitList)) : '0s',
-      avgOperatorTmrLabel: globalTmrList.length > 0 ? formatSeconds(avgSec(globalTmrList)) : '0s',
+      avgWaitTmeLabel: globalWaitList.length > 0 ? formatDurationCompact(avgSec(globalWaitList)) : '—',
+      avgOperatorTmrLabel: globalTmrList.length > 0 ? formatDurationCompact(avgSec(globalTmrList)) : '—',
       positiveOutcomesTotal: totalPositiveOutcomes,
       positiveOutcomeRate: safePct(totalPositiveOutcomes, totalTel),
     },
@@ -1075,6 +1143,23 @@ export function exportExecutiveReportToCsv(data: ExecutiveReportData): string {
         t.closedByAuto,
         t.openOrWaiting,
         t.topOperatorName,
+      ]
+        .map(esc)
+        .join(';')
+    )
+  }
+
+  lines.push('')
+  lines.push('5. FUNIL DE MATURACAO DA ACAO (DO DISPARO AO DESFECHO)')
+  lines.push('Etapa;Indicador;Quantidade;% sobre o Topo;% Conversao Etapa Anterior')
+  for (const s of data.actionFunnel) {
+    lines.push(
+      [
+        s.step,
+        s.label,
+        s.count,
+        `${s.percentOfTop}%`,
+        `${s.conversionFromPrev}%`,
       ]
         .map(esc)
         .join(';')
