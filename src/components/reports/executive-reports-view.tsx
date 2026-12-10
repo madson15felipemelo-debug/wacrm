@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { format } from "date-fns"
 import { createClient } from "@/lib/supabase/client"
 import { cn } from "@/lib/utils"
@@ -78,9 +78,15 @@ export function ExecutiveReportsView({
   const [data, setData] = useState<ExecutiveReportData | null>(null)
   const [loading, setLoading] = useState(true)
   const [lastUpdated, setLastUpdated] = useState("")
+  const [appliedKey, setAppliedKey] = useState<string | null>(null)
+  const initialFetchedRef = useRef(false)
+
+  const currentKey = `${startDate}|${endDate}|${campaignId}`
+  const hasPendingChanges = Boolean(appliedKey && currentKey !== appliedKey)
 
   const fetchExecutiveData = useCallback(async () => {
     setLoading(true)
+    const key = `${startDate}|${endDate}|${campaignId}`
     try {
       const db = createClient()
       const res = await generateExecutiveReport(db, {
@@ -89,6 +95,7 @@ export function ExecutiveReportsView({
         campaignId,
       })
       setData(res)
+      setAppliedKey(key)
       const now = new Date()
       setLastUpdated(
         now.toLocaleTimeString("pt-BR", {
@@ -103,7 +110,11 @@ export function ExecutiveReportsView({
     }
   }, [startDate, endDate, campaignId])
 
+  // Auto-load once when entering BI (starts on Today -> super fast);
+  // subsequent filter edits run on-demand when clicking "Gerar BI".
   useEffect(() => {
+    if (initialFetchedRef.current) return
+    initialFetchedRef.current = true
     void fetchExecutiveData()
   }, [fetchExecutiveData])
 
@@ -214,17 +225,22 @@ export function ExecutiveReportsView({
                 type="button"
                 onClick={() => void fetchExecutiveData()}
                 disabled={loading}
-                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
+                className={cn(
+                  "inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-all disabled:opacity-50 cursor-pointer",
+                  hasPendingChanges
+                    ? "border-primary bg-primary text-primary-foreground shadow-2xs ring-2 ring-primary/30"
+                    : "border-border bg-background text-foreground hover:bg-muted"
+                )}
               >
                 <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-                <span>Atualizar</span>
+                <span>{hasPendingChanges ? "Gerar BI" : "Atualizar"}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleExportCsv}
                 disabled={loading || !data}
-                className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-2xs transition-opacity hover:opacity-95 disabled:opacity-40 cursor-pointer"
+                className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary shadow-2xs transition-colors hover:bg-primary/20 disabled:opacity-40 cursor-pointer"
               >
                 <Download className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate">Exportar CSV</span>

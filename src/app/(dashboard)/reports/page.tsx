@@ -1,13 +1,12 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { format } from "date-fns"
+import { differenceInCalendarDays, format } from "date-fns"
 import { createClient } from "@/lib/supabase/client"
 import { useCrmViewMode } from "@/hooks/use-crm-view-mode"
 import { cn } from "@/lib/utils"
 import {
-  ANALYTICAL_REPORT_DEFINITIONS,
   adaptTextToSalesMode,
   exportAnalyticalReportToCsv,
   generateAnalyticalReport,
@@ -22,21 +21,24 @@ import {
 } from "@/components/ui/popover"
 import { MiniCalendarPicker } from "@/components/dashboard/mini-calendar-picker"
 import { ExecutiveReportsView } from "@/components/reports/executive-reports-view"
+import { ReportsCatalogHub } from "@/components/reports/reports-catalog-hub"
 import {
-  FileSpreadsheet,
+  AlertCircle,
+  ArrowLeft,
+  BarChart3,
+  Briefcase,
   Calendar as CalendarIcon,
-  Download,
-  RefreshCw,
-  Search,
-  ExternalLink,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
-  BarChart3,
-  Clock,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
   FileText,
+  Play,
+  RefreshCw,
+  Search,
   Users,
-  Briefcase,
 } from "lucide-react"
 
 function toLocalYmd(d: Date): string {
@@ -50,6 +52,31 @@ function formatYmdBr(ymd: string): string {
   if (!ymd || !/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd
   const [y, m, d] = ymd.split("-")
   return `${d}/${m}/${y}`
+}
+
+function formatSummaryValue(value: string | number): string {
+  if (typeof value === "number") return value.toLocaleString("pt-BR")
+  return value
+}
+
+function getDateSpanDays(startYmd: string, endYmd: string): number {
+  const s = new Date(`${startYmd}T12:00:00`)
+  const e = new Date(`${endYmd}T12:00:00`)
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime())) return 1
+  return Math.max(1, differenceInCalendarDays(e, s) + 1)
+}
+
+interface ReportQueryParams {
+  reportId: AnalyticalReportId
+  startDate: string
+  endDate: string
+  campaignId: string
+  operatorId: string
+  channelFilter: "all" | "human" | "bot" | "ai"
+}
+
+function buildCacheKey(p: ReportQueryParams): string {
+  return `${p.reportId}|${p.startDate}|${p.endDate}|${p.campaignId}|${p.operatorId}|${p.channelFilter}`
 }
 
 const BADGE_TONE_CLASSES: Record<string, string> = {
@@ -98,17 +125,17 @@ export default function ReportsPage() {
   // 2-Part Module Switcher ('part1_analytical' | 'part2_executive')
   const [activePart, setActivePart] = useState<"part1_analytical" | "part2_executive">("part1_analytical")
 
-  // Report Selection & Filters — opens directly on Envios analíticos de disparos
-  const [selectedReportId, setSelectedReportId] = useState<AnalyticalReportId>("disparos_analitico")
+  // Null = opens instantaneously (0 ms) on the visual Reports Catalog Hub.
+  const [activeReportId, setActiveReportId] = useState<AnalyticalReportId | null>(null)
   const [calendarOpen, setCalendarOpen] = useState(false)
 
+  // Always default to TODAY (fast, lightweight query)
   const initialDates = useMemo(() => {
-    const end = new Date()
-    const start = new Date(end.getTime() - 29 * 86400000)
+    const today = toLocalYmd(new Date())
     return {
-      start: toLocalYmd(start),
-      end: toLocalYmd(end),
-      label: "Últimos 30 dias",
+      start: today,
+      end: today,
+      label: "Hoje",
     }
   }, [])
 
@@ -120,14 +147,22 @@ export default function ReportsPage() {
   const [channelFilter, setChannelFilter] = useState<"all" | "human" | "bot" | "ai">("all")
   const [searchQuery, setSearchQuery] = useState<string>("")
 
-  // Filter Option Lists
+  // Filter Option Lists (lightweight metadata)
   const [campaigns, setCampaigns] = useState<{ id: string; name: string }[]>([])
   const [operators, setOperators] = useState<{ id: string; name: string }[]>([])
 
-  // Report Data State
+  // Report Data + In-Session Cache + Stale Request Guard
   const [reportData, setReportData] = useState<AnalyticalReportResult | null>(null)
-  const [loading, setLoading] = useState<boolean>(true)
+  const [appliedKey, setAppliedKey] = useState<string | null>(null)
+  const [loading, setLoading] = useState<boolean>(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [lastUpdated, setLastUpdated] = useState<string>("")
+  const [cachedReportIds, setCachedReportIds] = useState<Set<string>>(() => new Set())
+
+  const reportCacheRef = useRef<Map<string, { data: AnalyticalReportResult; updatedAt: string }>>(
+    new Map()
+  )
+  const requestSeqRef = useRef<number>(0)
 
   // Pagination
   const [currentPage, setCurrentPage] = useState<number>(1)
@@ -140,12 +175,33 @@ export default function ReportsPage() {
 
   const activeDefinition = useMemo(
     () =>
-      reportDefinitions.find((d) => d.id === selectedReportId) ??
-      reportDefinitions[0],
-    [reportDefinitions, selectedReportId]
+      activeReportId
+        ? reportDefinitions.find((d) => d.id === activeReportId) ?? reportDefinitions[0]
+        : null,
+    [reportDefinitions, activeReportId]
   )
 
-  // Load campaigns and operators once for filter dropdowns
+  const currentDraftKey = useMemo(() => {
+    if (!activeReportId) return null
+    return buildCacheKey({
+      reportId: activeReportId,
+      startDate,
+      endDate,
+      campaignId,
+      operatorId,
+      channelFilter,
+    })
+  }, [activeReportId, startDate, endDate, campaignId, operatorId, channelFilter])
+
+  const hasPendingFilterChanges = Boolean(
+    activeReportId && currentDraftKey && appliedKey && currentDraftKey !== appliedKey
+  )
+  const selectedSpanDays = useMemo(
+    () => getDateSpanDays(startDate, endDate),
+    [startDate, endDate]
+  )
+
+  // Load campaigns and operators once for filter dropdowns (tiny tables)
   useEffect(() => {
     const db = createClient()
     Promise.all([
@@ -171,38 +227,129 @@ export default function ReportsPage() {
       .catch((err) => console.error("[reports] filter options load error:", err))
   }, [])
 
-  // Fetch analytical report whenever report type, date range, campaign, operator, or channel changes
-  const fetchReport = useCallback(async () => {
-    setLoading(true)
-    try {
-      const db = createClient()
-      const res = await generateAnalyticalReport(db, {
-        reportId: selectedReportId,
+  const runReportQuery = useCallback(
+    async (params: ReportQueryParams, options: { forceRefresh?: boolean } = {}) => {
+      const key = buildCacheKey(params)
+
+      if (!options.forceRefresh) {
+        const cached = reportCacheRef.current.get(key)
+        if (cached) {
+          setReportData(cached.data)
+          setAppliedKey(key)
+          setLastUpdated(cached.updatedAt)
+          setErrorMessage(null)
+          setCurrentPage(1)
+          setLoading(false)
+          return
+        }
+      }
+
+      const seq = ++requestSeqRef.current
+      setLoading(true)
+      setErrorMessage(null)
+
+      try {
+        const db = createClient()
+        const res = await generateAnalyticalReport(db, params)
+        if (seq !== requestSeqRef.current) return // Discard stale response
+
+        const updatedAt = new Date().toLocaleTimeString("pt-BR", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+        reportCacheRef.current.set(key, { data: res, updatedAt })
+        setCachedReportIds((prev) => {
+          if (prev.has(params.reportId)) return prev
+          const next = new Set(prev)
+          next.add(params.reportId)
+          return next
+        })
+        setReportData(res)
+        setAppliedKey(key)
+        setLastUpdated(updatedAt)
+        setCurrentPage(1)
+      } catch (err) {
+        if (seq !== requestSeqRef.current) return
+        console.error("[reports] analytical query failed:", err)
+        setErrorMessage(
+          "Não foi possível carregar este relatório agora. Tente reduzir o período ou clique em Atualizar."
+        )
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setLoading(false)
+        }
+      }
+    },
+    []
+  )
+
+  // Clicking a card in the Catalog opens the report and auto-loads "Hoje" (fast) or instant cache.
+  const handleSelectReportFromHub = useCallback(
+    (id: AnalyticalReportId) => {
+      const today = toLocalYmd(new Date())
+      setActivePart("part1_analytical")
+      setActiveReportId(id)
+      setStartDate(today)
+      setEndDate(today)
+      setDateLabel("Hoje")
+      setCampaignId("all")
+      setOperatorId("all")
+      setChannelFilter("all")
+      setSearchQuery("")
+      void runReportQuery({
+        reportId: id,
+        startDate: today,
+        endDate: today,
+        campaignId: "all",
+        operatorId: "all",
+        channelFilter: "all",
+      })
+    },
+    [runReportQuery]
+  )
+
+  const handleQuickSwitchReport = useCallback(
+    (nextId: AnalyticalReportId) => {
+      setActiveReportId(nextId)
+      setSearchQuery("")
+      const nextParams: ReportQueryParams = {
+        reportId: nextId,
         startDate,
         endDate,
         campaignId,
         operatorId,
         channelFilter,
-      })
-      setReportData(res)
-      setCurrentPage(1)
-      const now = new Date()
-      setLastUpdated(
-        now.toLocaleTimeString("pt-BR", {
-          hour: "2-digit",
-          minute: "2-digit",
-        })
-      )
-    } catch (err) {
-      console.error("[reports] analytical query failed:", err)
-    } finally {
-      setLoading(false)
-    }
-  }, [selectedReportId, startDate, endDate, campaignId, operatorId, channelFilter])
+      }
+      const nextKey = buildCacheKey(nextParams)
+      // Instant restore from cache or auto-run for short windows (<= 7d).
+      // For long periods (> 7d), let the user confirm via "Gerar Relatório".
+      if (reportCacheRef.current.has(nextKey) || selectedSpanDays <= 7) {
+        void runReportQuery(nextParams)
+      } else {
+        setReportData(null)
+        setAppliedKey(null)
+      }
+    },
+    [startDate, endDate, campaignId, operatorId, channelFilter, selectedSpanDays, runReportQuery]
+  )
 
-  useEffect(() => {
-    void fetchReport()
-  }, [fetchReport])
+  const handleGenerateClick = useCallback(
+    (forceRefresh = false) => {
+      if (!activeReportId) return
+      void runReportQuery(
+        {
+          reportId: activeReportId,
+          startDate,
+          endDate,
+          campaignId,
+          operatorId,
+          channelFilter,
+        },
+        { forceRefresh }
+      )
+    },
+    [activeReportId, startDate, endDate, campaignId, operatorId, channelFilter, runReportQuery]
+  )
 
   // Client-side search across all cells of the active report
   const filteredRows = useMemo(() => {
@@ -225,7 +372,7 @@ export default function ReportsPage() {
   }, [filteredRows, currentPage, pageSize])
 
   const handleExportCsv = () => {
-    if (!filteredRows.length) return
+    if (!activeDefinition || !filteredRows.length) return
     const csv = exportAnalyticalReportToCsv(activeDefinition, filteredRows)
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" })
     const url = URL.createObjectURL(blob)
@@ -241,7 +388,7 @@ export default function ReportsPage() {
     URL.revokeObjectURL(url)
   }
 
-  // Group definitions by category for the organized LUMA selector
+  // Group definitions by category for the quick-switcher dropdown inside an open report
   const groupedDefinitions = useMemo(() => {
     const groups: {
       category: string
@@ -249,8 +396,8 @@ export default function ReportsPage() {
       items: typeof reportDefinitions
     }[] = [
       {
-        category: "completo_master",
-        categoryLabel: "Relatório Geral Completo 360° (Todas as Opções)",
+        category: "disparos_higienizacao",
+        categoryLabel: "Disparos em Massa & Higienização de Base",
         items: [],
       },
       {
@@ -268,8 +415,8 @@ export default function ReportsPage() {
         items: [],
       },
       {
-        category: "disparos_higienizacao",
-        categoryLabel: "Disparos em Massa & Higienização de Base",
+        category: "completo_master",
+        categoryLabel: "Relatório Geral Completo 360° (Todas as Opções)",
         items: [],
       },
     ]
@@ -287,13 +434,15 @@ export default function ReportsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
             {isSales
-              ? "Relatórios Comerciais, Leads & Vendas"
-              : "Relatórios da Operação"}
+              ? "Central de Relatórios Comerciais"
+              : "Central de Relatórios"}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {isSales
-              ? "Auditoria comercial de leads, funil de vendas, tempos de atendimento (TME e TMR), canais e fechamentos"
-              : "Auditoria analítica de tempos (TME e TMR), canais (Humano, Robô e IA), encerramentos e tabulações"}
+            {activePart === "part1_analytical" && !activeReportId
+              ? "Escolha o relatório desejado para consultar com rapidez e exportar em CSV"
+              : isSales
+                ? "Auditoria comercial de leads, funil de vendas, tempos (TME/TMR), canais e fechamentos"
+                : "Auditoria analítica de disparos, cliques, respostas, tempos (TME/TMR), canais e tabulações"}
           </p>
         </div>
 
@@ -327,530 +476,642 @@ export default function ReportsPage() {
             </div>
           )}
 
-          {/* 2-Part Switcher (Same proportion as Dashboard switcher) */}
+          {/* 2-Part Switcher */}
           <div className="inline-flex items-center rounded-lg border border-border bg-muted/40 p-1 shadow-xs">
-          <button
-            type="button"
-            onClick={() => setActivePart("part1_analytical")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
-              activePart === "part1_analytical"
-                ? "bg-background text-foreground shadow-xs font-semibold"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-primary" />
-            <span>Relatórios Analíticos</span>
-          </button>
+            <button
+              type="button"
+              onClick={() => setActivePart("part1_analytical")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
+                activePart === "part1_analytical"
+                  ? "bg-background text-foreground shadow-xs font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-primary" />
+              <span>Relatórios Analíticos</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActivePart("part2_executive")}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
-              activePart === "part2_executive"
-                ? "bg-background text-foreground shadow-xs font-semibold"
-                : "text-muted-foreground hover:text-foreground"
-            )}
-          >
-            <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
-            <span>Relatórios Gerenciais</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => setActivePart("part2_executive")}
+              className={cn(
+                "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer",
+                activePart === "part2_executive"
+                  ? "bg-background text-foreground shadow-xs font-semibold"
+                  : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Relatórios Gerenciais</span>
+            </button>
+          </div>
         </div>
       </div>
 
       {activePart === "part1_analytical" ? (
-        /* ================= PARTE 1: RELATÓRIOS ANALÍTICOS ================= */
-        <div className="space-y-5">
-          {/* LUMA ALIGNED 12-COLUMN CONTROL BAR (5 | 4 | 3 on Row 1, 3+2 | 4 | 3 on Row 2) */}
-          <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
-            {/* ROW 1: Report Type (5 cols) | Date Range Popover (4 cols) | Actions (3 cols) */}
-            <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-              {/* Col 1..5: Tipo de Relatório */}
-              <div className="lg:col-span-5">
-                <label
-                  htmlFor="analytical-report-select"
-                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-                >
-                  Modelo de Relatório Analítico
-                </label>
-                <div className="relative">
-                  <select
-                    id="analytical-report-select"
-                    value={selectedReportId}
-                    onChange={(e) => setSelectedReportId(e.target.value as AnalyticalReportId)}
-                    className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-8 pl-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
-                  >
-                    {groupedDefinitions.map((grp) => (
-                      <optgroup key={grp.category} label={grp.categoryLabel}>
-                        {grp.items.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                </div>
-              </div>
+        !activeReportId || !activeDefinition ? (
+          /* ================= ESTADO 1: CATÁLOGO INSTANTÂNEO (0 MS) ================= */
+          <ReportsCatalogHub
+            definitions={reportDefinitions}
+            cachedReportIds={cachedReportIds}
+            isSales={isSales}
+            onSelectReport={handleSelectReportFromHub}
+            onOpenExecutiveBi={() => setActivePart("part2_executive")}
+          />
+        ) : (
+          /* ================= ESTADO 2: VISUALIZADOR DO RELATÓRIO ATIVO ================= */
+          <div className="space-y-5">
+            {/* Top Navigation Bar back to Catalog */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  requestSeqRef.current++
+                  setLoading(false)
+                  setActiveReportId(null)
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-xs font-semibold text-foreground shadow-2xs transition-colors hover:bg-muted cursor-pointer"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Todos os relatórios</span>
+              </button>
 
-              {/* Col 6..9: Período / Data do Relatório */}
-              <div className="lg:col-span-4">
-                <span className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Período / Data do Relatório
-                </span>
-                <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
-                  <PopoverTrigger
-                    className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 cursor-pointer"
-                  >
-                    <span className="flex min-w-0 items-center gap-2 truncate">
-                      <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-primary" />
-                      <span className="font-semibold text-foreground">{dateLabel}</span>
-                      <span className="truncate font-mono text-[11px] text-muted-foreground">
-                        ({startDate === endDate
-                          ? formatYmdBr(startDate)
-                          : `${formatYmdBr(startDate)} — ${formatYmdBr(endDate)}`})
-                      </span>
-                    </span>
-                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                  </PopoverTrigger>
-                  <PopoverContent
-                    className="w-auto border border-border bg-card p-3 shadow-xl"
-                    align="start"
-                  >
-                    <MiniCalendarPicker
-                      initialStart={startDate ? new Date(`${startDate}T12:00:00`) : null}
-                      initialEnd={endDate ? new Date(`${endDate}T12:00:00`) : null}
-                      onApply={(start, end, label) => {
-                        setStartDate(format(start, "yyyy-MM-dd"))
-                        setEndDate(format(end, "yyyy-MM-dd"))
-                        setDateLabel(label)
-                        setCalendarOpen(false)
-                      }}
-                      onCancel={() => setCalendarOpen(false)}
-                    />
-                  </PopoverContent>
-                </Popover>
-              </div>
-
-              {/* Col 10..12: Ações (Atualizar + Exportar CSV) */}
-              <div className="lg:col-span-3">
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  <span>Ações</span>
-                  {lastUpdated && (
-                    <span className="font-mono text-[10px] font-normal lowercase">
-                      às {lastUpdated}
-                    </span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void fetchReport()}
-                    disabled={loading}
-                    className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
-                    title="Atualizar dados"
-                  >
-                    <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
-                    <span>Atualizar</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleExportCsv}
-                    disabled={loading || filteredRows.length === 0}
-                    className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-2xs transition-opacity hover:opacity-95 disabled:opacity-40 cursor-pointer"
-                  >
-                    <Download className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">Exportar CSV</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* ROW 2: Carteira (3 cols) + Operador (2 cols) [=5] | Canal Segmented (4 cols) | Busca (3 cols) */}
-            <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border/60 pt-3 lg:grid-cols-12">
-              {/* Col 1..3: Carteira */}
-              <div className="lg:col-span-3">
-                <label
-                  htmlFor="report-campaign-filter"
-                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-                >
-                  {isSales ? "Funil / Equipe" : "Carteira"}
-                </label>
-                <div className="relative">
-                  <Briefcase className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <select
-                    id="report-campaign-filter"
-                    value={campaignId}
-                    onChange={(e) => setCampaignId(e.target.value)}
-                    className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
-                  >
-                    <option value="all">
-                      {isSales ? "Todos os funis / equipes" : "Todas as carteiras"}
-                    </option>
-                    {campaigns.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                </div>
-              </div>
-
-              {/* Col 4..5: Operador */}
-              <div className="lg:col-span-2">
-                <label
-                  htmlFor="report-operator-filter"
-                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-                >
-                  {isSales ? "Consultor" : "Operador"}
-                </label>
-                <div className="relative">
-                  <Users className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <select
-                    id="report-operator-filter"
-                    value={operatorId}
-                    onChange={(e) => setOperatorId(e.target.value)}
-                    className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
-                  >
-                    <option value="all">Todos</option>
-                    {operators.map((op) => (
-                      <option key={op.id} value={op.id}>
-                        {op.name}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                </div>
-              </div>
-
-              {/* Col 6..9: Canal de Atuação (Segmented Control identical to Dashboard) */}
-              <div className="lg:col-span-4">
-                <span className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                  Canal de Atuação
-                </span>
-                <div className="grid h-9 grid-cols-4 items-center rounded-lg border border-border bg-muted/30 p-0.5 text-xs">
-                  {(
-                    [
-                      { id: "all", label: "Todos" },
-                      { id: "human", label: isSales ? "Consultor" : "Humano" },
-                      { id: "bot", label: "Robô" },
-                      { id: "ai", label: "Agente IA" },
-                    ] as const
-                  ).map((ch) => (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      onClick={() => setChannelFilter(ch.id)}
-                      className={cn(
-                        "h-full rounded-md font-medium transition-all cursor-pointer",
-                        channelFilter === ch.id
-                          ? "bg-background text-foreground shadow-2xs font-semibold"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {ch.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Col 10..12: Busca Rápida */}
-              <div className="lg:col-span-3">
-                <label
-                  htmlFor="report-table-search"
-                  className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
-                >
-                  Busca Rápida
-                </label>
-                <div className="relative">
-                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    id="report-table-search"
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => {
-                      setSearchQuery(e.target.value)
-                      setCurrentPage(1)
-                    }}
-                    placeholder={
-                      isSales
-                        ? "Lead, cliente, telefone, funil..."
-                        : "Devedor, telefone, CPF, tabulação..."
-                    }
-                    className="h-9 w-full rounded-lg border border-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* ACTIVE REPORT SUMMARY KPI STRIP */}
-          {reportData && reportData.summary.length > 0 && (
-            <div
-              className={cn(
-                "grid grid-cols-1 gap-3 sm:grid-cols-2",
-                reportData.summary.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-4"
-              )}
-            >
-              {reportData.summary.map((item, idx) => (
-                <div
-                  key={idx}
-                  className={cn(
-                    "flex flex-col justify-between rounded-xl border p-4 shadow-2xs",
-                    SUMMARY_TONE_CLASSES[item.tone || "default"]
-                  )}
-                >
-                  <span className="text-xs font-medium text-muted-foreground">
-                    {isSales ? adaptTextToSalesMode(item.label) : item.label}
+              <div className="flex flex-wrap items-center gap-2">
+                {lastUpdated && !loading && (
+                  <span className="font-mono text-[11px] text-muted-foreground">
+                    Consultado às {lastUpdated}
                   </span>
-                  <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                    <span className="text-2xl font-bold tracking-tight text-foreground">
-                      {loading ? "—" : item.value}
-                    </span>
-                    {item.sublabel && !loading && (
-                      <span className="text-xs font-medium text-muted-foreground">
-                        {isSales ? adaptTextToSalesMode(item.sublabel) : item.sublabel}
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleGenerateClick(true)}
+                  disabled={loading}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border bg-card px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50 cursor-pointer"
+                  title="Recarregar do banco de dados"
+                >
+                  <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+                  <span>Atualizar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportCsv}
+                  disabled={loading || filteredRows.length === 0}
+                  className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-3 text-xs font-semibold text-primary transition-colors hover:bg-primary/20 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5 shrink-0" />
+                  <span>Exportar CSV</span>
+                </button>
+              </div>
+            </div>
+
+            {/* ON-DEMAND CONTROL BAR (Zero auto-fire on every filter click) */}
+            <div className="rounded-xl border border-border bg-card p-4 shadow-xs">
+              {/* ROW 1: Quick Report Switcher (5 cols) | Date Range (4 cols) | Gerar CTA (3 cols) */}
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+                <div className="lg:col-span-5">
+                  <label
+                    htmlFor="analytical-report-select"
+                    className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
+                  >
+                    Modelo de Relatório Analítico
+                  </label>
+                  <div className="relative">
+                    <select
+                      id="analytical-report-select"
+                      value={activeReportId}
+                      onChange={(e) =>
+                        handleQuickSwitchReport(e.target.value as AnalyticalReportId)
+                      }
+                      className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-8 pl-3 text-xs font-semibold text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
+                    >
+                      {groupedDefinitions.map((grp) => (
+                        <optgroup key={grp.category} label={grp.categoryLabel}>
+                          {grp.items.map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-4">
+                  <span className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Período / Data do Relatório
+                  </span>
+                  <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
+                    <PopoverTrigger
+                      className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 cursor-pointer"
+                    >
+                      <span className="flex min-w-0 items-center gap-2 truncate">
+                        <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        <span className="font-semibold text-foreground">{dateLabel}</span>
+                        <span className="truncate font-mono text-[11px] text-muted-foreground">
+                          ({startDate === endDate
+                            ? formatYmdBr(startDate)
+                            : `${formatYmdBr(startDate)} — ${formatYmdBr(endDate)}`})
+                        </span>
+                      </span>
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    </PopoverTrigger>
+                    <PopoverContent
+                      className="w-auto border border-border bg-card p-3 shadow-xl"
+                      align="start"
+                    >
+                      <MiniCalendarPicker
+                        initialStart={startDate ? new Date(`${startDate}T12:00:00`) : null}
+                        initialEnd={endDate ? new Date(`${endDate}T12:00:00`) : null}
+                        onApply={(start, end, label) => {
+                          setStartDate(format(start, "yyyy-MM-dd"))
+                          setEndDate(format(end, "yyyy-MM-dd"))
+                          setDateLabel(label)
+                          setCalendarOpen(false)
+                        }}
+                        onCancel={() => setCalendarOpen(false)}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+
+                <div className="lg:col-span-3">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    <span>Consulta</span>
+                    {hasPendingFilterChanges && (
+                      <span className="font-medium normal-case text-amber-600 dark:text-amber-400">
+                        Filtros alterados
                       </span>
                     )}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateClick(false)}
+                    disabled={loading}
+                    className={cn(
+                      "inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground shadow-2xs transition-all hover:opacity-95 disabled:opacity-50 cursor-pointer",
+                      hasPendingFilterChanges && "ring-2 ring-primary/35 ring-offset-1 ring-offset-card"
+                    )}
+                  >
+                    {loading ? (
+                      <>
+                        <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+                        <span>Consultando...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        <span>Gerar Relatório</span>
+                      </>
+                    )}
+                  </button>
                 </div>
-              ))}
-            </div>
-          )}
+              </div>
 
-          {/* ANALYTICAL DATA TABLE CARD */}
-          <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
-            {/* Table Header Strip */}
-            <div className="flex flex-col gap-2 border-b border-border bg-muted/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
-              <div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-bold text-foreground">
-                    {activeDefinition.label}
-                  </h2>
-                  <span className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                    {activeDefinition.categoryLabel}
+              {/* ROW 2: Carteira (3 cols) + Operador (2 cols) | Canal (4 cols) | Busca instantânea (3 cols) */}
+              <div className="mt-3 grid grid-cols-1 gap-3 border-t border-border/60 pt-3 lg:grid-cols-12">
+                <div className="lg:col-span-3">
+                  <label
+                    htmlFor="report-campaign-filter"
+                    className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
+                  >
+                    {isSales ? "Funil / Equipe" : "Carteira"}
+                  </label>
+                  <div className="relative">
+                    <Briefcase className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <select
+                      id="report-campaign-filter"
+                      value={campaignId}
+                      onChange={(e) => setCampaignId(e.target.value)}
+                      className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">
+                        {isSales ? "Todos os funis / equipes" : "Todas as carteiras"}
+                      </option>
+                      {campaigns.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-2">
+                  <label
+                    htmlFor="report-operator-filter"
+                    className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
+                  >
+                    {isSales ? "Consultor" : "Operador"}
+                  </label>
+                  <div className="relative">
+                    <Users className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <select
+                      id="report-operator-filter"
+                      value={operatorId}
+                      onChange={(e) => setOperatorId(e.target.value)}
+                      className="h-9 w-full appearance-none rounded-lg border border-border bg-background pr-7 pl-8 text-xs font-medium text-foreground transition-colors hover:bg-muted/40 focus:border-primary focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">Todos</option>
+                      {operators.map((op) => (
+                        <option key={op.id} value={op.id}>
+                          {op.name}
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  </div>
+                </div>
+
+                <div className="lg:col-span-4">
+                  <span className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                    Canal de Atuação
                   </span>
-                </div>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  {activeDefinition.description}
-                </p>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
-                <span>
-                  Registros:{" "}
-                  <strong className="font-semibold text-foreground">
-                    {loading ? "..." : filteredRows.length}
-                  </strong>
-                </span>
-                <select
-                  value={pageSize}
-                  onChange={(e) => {
-                    setPageSize(Number(e.target.value))
-                    setCurrentPage(1)
-                  }}
-                  aria-label="Registros por página"
-                  className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground cursor-pointer"
-                >
-                  <option value={25}>25 / pág</option>
-                  <option value={50}>50 / pág</option>
-                  <option value={100}>100 / pág</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Table Body */}
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-left text-xs">
-                <thead>
-                  <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
-                    {activeDefinition.columns.map((col) => (
-                      <th
-                        key={col.key}
+                  <div className="grid h-9 grid-cols-4 items-center rounded-lg border border-border bg-muted/30 p-0.5 text-xs">
+                    {(
+                      [
+                        { id: "all", label: "Todos" },
+                        { id: "human", label: isSales ? "Consultor" : "Humano" },
+                        { id: "bot", label: "Robô" },
+                        { id: "ai", label: "Agente IA" },
+                      ] as const
+                    ).map((ch) => (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => setChannelFilter(ch.id)}
                         className={cn(
-                          "whitespace-nowrap px-4 py-3",
-                          col.align === "right"
-                            ? "text-right"
-                            : col.align === "center"
-                              ? "text-center"
-                              : "text-left"
+                          "h-full rounded-md font-medium transition-all cursor-pointer",
+                          channelFilter === ch.id
+                            ? "bg-background text-foreground shadow-2xs font-semibold"
+                            : "text-muted-foreground hover:text-foreground"
                         )}
                       >
-                        {col.label}
-                      </th>
+                        {ch.label}
+                      </button>
                     ))}
-                    <th className="whitespace-nowrap px-4 py-3 text-right">
-                      Auditoria
-                    </th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {loading ? (
-                    Array.from({ length: 6 }).map((_, i) => (
-                      <tr key={i} className="animate-pulse">
-                        {activeDefinition.columns.map((col) => (
-                          <td key={col.key} className="px-4 py-3.5">
-                            <div className="h-4 w-24 rounded bg-muted/60" />
-                          </td>
-                        ))}
-                        <td className="px-4 py-3.5 text-right">
-                          <div className="ml-auto h-4 w-16 rounded bg-muted/60" />
-                        </td>
-                      </tr>
-                    ))
-                  ) : paginatedRows.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={activeDefinition.columns.length + 1}
-                        className="px-6 py-12 text-center"
-                      >
-                        <div className="mx-auto flex max-w-sm flex-col items-center">
-                          <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                            <FileText className="h-5 w-5" />
-                          </div>
-                          <p className="mt-3 text-sm font-semibold text-foreground">
-                            Nenhum registro encontrado neste período
-                          </p>
-                          <p className="mt-1 text-xs text-muted-foreground">
-                            Altere o período no calendário acima ou selecione outro modelo de relatório analítico.
-                          </p>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedRows.map((row) => (
-                      <tr
-                        key={row.id}
-                        className="transition-colors hover:bg-muted/30"
-                      >
-                        {activeDefinition.columns.map((col) => {
-                          const cell = row.cells[col.key]
-                          if (!cell) {
-                            return (
-                              <td key={col.key} className="px-4 py-3 text-muted-foreground">
-                                —
-                              </td>
-                            )
-                          }
+                  </div>
+                </div>
 
-                          return (
-                            <td
-                              key={col.key}
-                              className={cn(
-                                "px-4 py-3 align-middle",
-                                col.align === "right"
-                                  ? "text-right"
-                                  : col.align === "center"
-                                    ? "text-center"
-                                    : "text-left",
-                                col.type === "mono" || col.type === "phone" || col.type === "datetime"
-                                  ? "font-mono text-[11px] whitespace-nowrap"
-                                  : "text-xs",
-                                col.type === "currency" || col.type === "percent"
-                                  ? "font-mono font-semibold whitespace-nowrap"
-                                  : ""
-                              )}
-                            >
-                              {col.type === "badge" || cell.badgeTone ? (
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap",
-                                    BADGE_TONE_CLASSES[cell.badgeTone || "neutral"]
-                                  )}
-                                >
-                                  {cell.text}
-                                </span>
-                              ) : (
-                                <span className="line-clamp-2 max-w-[360px] text-foreground">
-                                  {cell.text}
-                                </span>
-                              )}
-                            </td>
-                          )
-                        })}
-
-                        <td className="whitespace-nowrap px-4 py-3 text-right align-middle">
-                          <div className="inline-flex items-center justify-end gap-1.5">
-                            {row.mediaUrl && (
-                              <a
-                                href={row.mediaUrl}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                                Anexo
-                              </a>
-                            )}
-                            {row.conversationId ? (
-                              <Link
-                                href={`/inbox?c=${row.conversationId}`}
-                                className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/20"
-                              >
-                                <span>Abrir Conversa</span>
-                                <ExternalLink className="h-3 w-3" />
-                              </Link>
-                            ) : (
-                              <span className="text-[11px] text-muted-foreground">—</span>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Pagination Footer */}
-            {!loading && filteredRows.length > 0 && (
-              <div className="flex flex-col items-center justify-between gap-3 border-t border-border bg-muted/15 px-4 py-3 text-xs sm:flex-row sm:px-5">
-                <span className="text-muted-foreground">
-                  Exibindo{" "}
-                  <strong className="text-foreground">
-                    {(currentPage - 1) * pageSize + 1}
-                  </strong>{" "}
-                  a{" "}
-                  <strong className="text-foreground">
-                    {Math.min(currentPage * pageSize, filteredRows.length)}
-                  </strong>{" "}
-                  de{" "}
-                  <strong className="text-foreground">{filteredRows.length}</strong>{" "}
-                  registros
-                </span>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    disabled={currentPage <= 1}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40 cursor-pointer"
+                <div className="lg:col-span-3">
+                  <label
+                    htmlFor="report-table-search"
+                    className="mb-1.5 block text-[11px] font-semibold tracking-wider text-muted-foreground uppercase"
                   >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                    Anterior
-                  </button>
-                  <span className="px-2 font-mono text-xs font-semibold text-foreground">
-                    Página {currentPage} de {totalPages}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    disabled={currentPage >= totalPages}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40 cursor-pointer"
-                  >
-                    Próxima
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
+                    Busca Instantânea
+                  </label>
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      id="report-table-search"
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value)
+                        setCurrentPage(1)
+                      }}
+                      placeholder={
+                        isSales
+                          ? "Lead, telefone, CPF/CNPJ..."
+                          : "Contato, telefone, CPF/CNPJ..."
+                      }
+                      className="h-9 w-full rounded-lg border border-border bg-background pr-3 pl-8 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
+
+              {/* Smart Volume Hint for long periods */}
+              {(hasPendingFilterChanges || !appliedKey) && selectedSpanDays > 15 && (
+                <div className="mt-3 flex items-center gap-2 rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-[11.5px] text-amber-800 dark:text-amber-200">
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Período de <strong>{selectedSpanDays} dias</strong> selecionado (pode conter grande volume de registros). Clique em <strong>Gerar Relatório</strong> quando estiver pronto.
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {errorMessage && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-3 text-xs text-rose-700 dark:text-rose-300">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="h-4 w-4 shrink-0" />
+                  <span>{errorMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleGenerateClick(true)}
+                  className="shrink-0 rounded-md border border-rose-500/30 bg-background px-2.5 py-1 text-[11px] font-semibold text-foreground hover:bg-muted cursor-pointer"
+                >
+                  Tentar novamente
+                </button>
+              </div>
             )}
+
+            {/* ACTIVE REPORT SUMMARY KPI STRIP */}
+            {reportData && reportData.summary.length > 0 && (
+              <div
+                className={cn(
+                  "grid grid-cols-1 gap-3 sm:grid-cols-2",
+                  reportData.summary.length === 3 ? "lg:grid-cols-3" : "lg:grid-cols-4"
+                )}
+              >
+                {reportData.summary.map((item, idx) => (
+                  <div
+                    key={idx}
+                    className={cn(
+                      "flex flex-col justify-between rounded-xl border p-4 shadow-2xs transition-opacity",
+                      SUMMARY_TONE_CLASSES[item.tone || "default"],
+                      loading && "opacity-60"
+                    )}
+                  >
+                    <span className="text-xs font-medium text-muted-foreground">
+                      {isSales ? adaptTextToSalesMode(item.label) : item.label}
+                    </span>
+                    <div className="mt-1.5 flex flex-wrap items-baseline justify-between gap-2">
+                      <span className="text-2xl font-bold tracking-tight tabular-nums text-foreground">
+                        {loading ? "—" : formatSummaryValue(item.value)}
+                      </span>
+                      {item.sublabel && !loading && (
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {isSales ? adaptTextToSalesMode(item.sublabel) : item.sublabel}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* ANALYTICAL DATA TABLE CARD */}
+            <div className="overflow-hidden rounded-xl border border-border bg-card shadow-xs">
+              {/* Table Header Strip */}
+              <div className="flex flex-col gap-2 border-b border-border bg-muted/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-sm font-bold text-foreground">
+                      {activeDefinition.label}
+                    </h2>
+                    <span className="rounded-md border border-border bg-background px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      {activeDefinition.categoryLabel}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {activeDefinition.description}
+                  </p>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-3 text-xs text-muted-foreground">
+                  <span>
+                    Registros:{" "}
+                    <strong className="font-semibold tabular-nums text-foreground">
+                      {loading ? "..." : filteredRows.length.toLocaleString("pt-BR")}
+                    </strong>
+                  </span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      setPageSize(Number(e.target.value))
+                      setCurrentPage(1)
+                    }}
+                    aria-label="Registros por página"
+                    className="h-8 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground cursor-pointer"
+                  >
+                    <option value={25}>25 / pág</option>
+                    <option value={50}>50 / pág</option>
+                    <option value={100}>100 / pág</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Table Body */}
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-border bg-muted/30 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+                      {activeDefinition.columns.map((col) => (
+                        <th
+                          key={col.key}
+                          className={cn(
+                            "whitespace-nowrap px-4 py-3",
+                            col.align === "right"
+                              ? "text-right"
+                              : col.align === "center"
+                                ? "text-center"
+                                : "text-left"
+                          )}
+                        >
+                          {col.label}
+                        </th>
+                      ))}
+                      <th className="whitespace-nowrap px-4 py-3 text-right">
+                        Auditoria
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {loading ? (
+                      Array.from({ length: 6 }).map((_, i) => (
+                        <tr key={i} className="animate-pulse">
+                          {activeDefinition.columns.map((col) => (
+                            <td key={col.key} className="px-4 py-3.5">
+                              <div className="h-4 w-24 rounded bg-muted/60" />
+                            </td>
+                          ))}
+                          <td className="px-4 py-3.5 text-right">
+                            <div className="ml-auto h-4 w-16 rounded bg-muted/60" />
+                          </td>
+                        </tr>
+                      ))
+                    ) : !reportData ? (
+                      <tr>
+                        <td
+                          colSpan={activeDefinition.columns.length + 1}
+                          className="px-6 py-12 text-center"
+                        >
+                          <div className="mx-auto flex max-w-sm flex-col items-center">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-primary/10 text-primary">
+                              <Play className="h-4 w-4 fill-current" />
+                            </div>
+                            <p className="mt-3 text-sm font-semibold text-foreground">
+                              Pronto para consultar
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Ajuste os filtros acima se desejar e clique em <strong>Gerar Relatório</strong>.
+                            </p>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : paginatedRows.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={activeDefinition.columns.length + 1}
+                          className="px-6 py-12 text-center"
+                        >
+                          <div className="mx-auto flex max-w-sm flex-col items-center">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                              <FileText className="h-5 w-5" />
+                            </div>
+                            <p className="mt-3 text-sm font-semibold text-foreground">
+                              Nenhum registro encontrado neste período
+                            </p>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              Escolha outro dia ou período no calendário acima e clique em <strong>Gerar Relatório</strong>.
+                            </p>
+                          </div>
+                        </td>
+                      </tr>
+                    ) : (
+                      paginatedRows.map((row) => (
+                        <tr
+                          key={row.id}
+                          className="transition-colors hover:bg-muted/30"
+                        >
+                          {activeDefinition.columns.map((col) => {
+                            const cell = row.cells[col.key]
+                            if (!cell) {
+                              return (
+                                <td key={col.key} className="px-4 py-3 text-muted-foreground">
+                                  —
+                                </td>
+                              )
+                            }
+
+                            return (
+                              <td
+                                key={col.key}
+                                className={cn(
+                                  "px-4 py-3 align-middle",
+                                  col.align === "right"
+                                    ? "text-right"
+                                    : col.align === "center"
+                                      ? "text-center"
+                                      : "text-left",
+                                  col.type === "mono" || col.type === "phone" || col.type === "datetime"
+                                    ? "font-mono text-[11px] whitespace-nowrap"
+                                    : "text-xs",
+                                  col.type === "currency" || col.type === "percent"
+                                    ? "font-mono font-semibold whitespace-nowrap"
+                                    : ""
+                                )}
+                              >
+                                {col.type === "badge" || cell.badgeTone ? (
+                                  <div
+                                    className={cn(
+                                      "inline-flex flex-col gap-0.5",
+                                      col.align === "center"
+                                        ? "items-center"
+                                        : col.align === "right"
+                                          ? "items-end"
+                                          : "items-start"
+                                    )}
+                                  >
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold whitespace-nowrap",
+                                        BADGE_TONE_CLASSES[cell.badgeTone || "neutral"]
+                                      )}
+                                    >
+                                      {cell.text}
+                                    </span>
+                                    {cell.subtext && (
+                                      <span className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+                                        {cell.subtext}
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="line-clamp-2 max-w-[360px] text-foreground">
+                                    {cell.text}
+                                  </span>
+                                )}
+                              </td>
+                            )
+                          })}
+
+                          <td className="whitespace-nowrap px-4 py-3 text-right align-middle">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {row.mediaUrl && (
+                                <a
+                                  href={row.mediaUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-md border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted"
+                                >
+                                  <ExternalLink className="h-3 w-3" />
+                                  Anexo
+                                </a>
+                              )}
+                              {row.conversationId ? (
+                                <Link
+                                  href={`/inbox?c=${row.conversationId}`}
+                                  className="inline-flex items-center gap-1 rounded-md border border-primary/25 bg-primary/10 px-2.5 py-1 text-[11px] font-semibold text-primary transition-colors hover:bg-primary/20"
+                                >
+                                  <span>Abrir Conversa</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </Link>
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">—</span>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination Footer */}
+              {!loading && filteredRows.length > 0 && (
+                <div className="flex flex-col items-center justify-between gap-3 border-t border-border bg-muted/15 px-4 py-3 text-xs sm:flex-row sm:px-5">
+                  <span className="text-muted-foreground">
+                    Exibindo{" "}
+                    <strong className="tabular-nums text-foreground">
+                      {((currentPage - 1) * pageSize + 1).toLocaleString("pt-BR")}
+                    </strong>{" "}
+                    a{" "}
+                    <strong className="tabular-nums text-foreground">
+                      {Math.min(currentPage * pageSize, filteredRows.length).toLocaleString("pt-BR")}
+                    </strong>{" "}
+                    de{" "}
+                    <strong className="tabular-nums text-foreground">
+                      {filteredRows.length.toLocaleString("pt-BR")}
+                    </strong>{" "}
+                    registros
+                  </span>
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      disabled={currentPage <= 1}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40 cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Anterior
+                    </button>
+                    <span className="px-2 font-mono text-xs font-semibold text-foreground">
+                      Página {currentPage.toLocaleString("pt-BR")} de {totalPages.toLocaleString("pt-BR")}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      disabled={currentPage >= totalPages}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-40 cursor-pointer"
+                    >
+                      Próxima
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
-        </div>
+        )
       ) : (
         /* ================= PARTE 2: VISÃO GERENCIAL & ESTRATÉGICA ================= */
         <ExecutiveReportsView

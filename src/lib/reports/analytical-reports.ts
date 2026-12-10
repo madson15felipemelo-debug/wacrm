@@ -2177,6 +2177,11 @@ export async function generateAnalyticalReport(
       })
     }
 
+    const deliveryPct = rows.length > 0 ? Math.round((delivered / rows.length) * 1000) / 10 : 0
+    const readPct = delivered > 0 ? Math.round((read / delivered) * 1000) / 10 : 0
+    const replyPct = delivered > 0 ? Math.round((replied / delivered) * 1000) / 10 : 0
+    const clickPct = delivered > 0 ? Math.round((clicked / delivered) * 1000) / 10 : 0
+
     return {
       reportId,
       generatedAt: new Date().toISOString(),
@@ -2185,9 +2190,24 @@ export async function generateAnalyticalReport(
       totalRows: rows.length,
       summary: [
         { label: 'Total Acionado no Período', value: rows.length, tone: 'primary' },
-        { label: 'Entregues / Lidos', value: `${delivered} entr · ${read} lidos`, tone: 'default' },
-        { label: 'Cliques na URL', value: clicked, tone: clicked > 0 ? 'success' : 'default' },
-        { label: 'Respondidos / Falhas', value: `${replied} resp · ${failed} falhas`, tone: 'success' },
+        {
+          label: 'Entregues / Lidos',
+          value: `${delivered.toLocaleString('pt-BR')} · ${read.toLocaleString('pt-BR')}`,
+          sublabel: `${deliveryPct}% entr · ${readPct}% lidos`,
+          tone: 'default',
+        },
+        {
+          label: 'Cliques na URL',
+          value: clicked,
+          sublabel: clicked > 0 ? `${clickPct}% dos entregues` : undefined,
+          tone: clicked > 0 ? 'success' : 'default',
+        },
+        {
+          label: 'Respondidos / Falhas',
+          value: `${replied.toLocaleString('pt-BR')} · ${failed.toLocaleString('pt-BR')}`,
+          sublabel: `${replyPct}% resp`,
+          tone: 'success',
+        },
       ],
       rows,
     }
