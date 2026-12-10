@@ -98,8 +98,8 @@ export default function ReportsPage() {
   // 2-Part Module Switcher ('part1_analytical' | 'part2_executive')
   const [activePart, setActivePart] = useState<"part1_analytical" | "part2_executive">("part1_analytical")
 
-  // Report Selection & Filters
-  const [selectedReportId, setSelectedReportId] = useState<AnalyticalReportId>("relatorio_completo_detalhado")
+  // Report Selection & Filters — opens directly on Envios analíticos de disparos
+  const [selectedReportId, setSelectedReportId] = useState<AnalyticalReportId>("disparos_analitico")
   const [calendarOpen, setCalendarOpen] = useState(false)
 
   const initialDates = useMemo(() => {

@@ -328,6 +328,7 @@ export const ANALYTICAL_REPORT_DEFINITIONS: AnalyticalReportDefinition[] = [
       { key: 'sentAt', label: 'Data / Hora Envio', type: 'datetime' },
       { key: 'contactName', label: 'Contato', type: 'text' },
       { key: 'phone', label: 'Telefone', type: 'phone' },
+      { key: 'cpfCnpj', label: 'CPF / CNPJ', type: 'mono' },
       { key: 'batchName', label: 'Campanha de Disparo', type: 'text' },
       { key: 'templateName', label: 'Template Meta', type: 'mono' },
       { key: 'deliveryStatus', label: 'Status na Meta', type: 'badge', align: 'center' },
@@ -1956,14 +1957,72 @@ export async function generateAnalyticalReport(
       .map((r) => (r.contact_id || r.contact?.id) as string | undefined)
       .filter((id): id is string => Boolean(id))
 
-    const convLookupRes = await fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
-      db
-        .from('conversations')
-        .select('id, contact_id')
-        .in('contact_id', chunk)
-        .order('id', { ascending: true })
-        .range(from, to)
-    )
+    const formatCpfCnpj = (raw: string): string => {
+      const trimmed = raw.trim()
+      if (!trimmed) return ''
+      const digits = trimmed.replace(/\D/g, '')
+      if (digits.length === 11) {
+        return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9)}`
+      }
+      if (digits.length === 14) {
+        return `${digits.slice(0, 2)}.${digits.slice(2, 5)}.${digits.slice(5, 8)}/${digits.slice(8, 12)}-${digits.slice(12)}`
+      }
+      return trimmed
+    }
+
+    const { data: customFieldsList } = await db
+      .from('custom_fields')
+      .select('id, field_name')
+
+    const cpfFieldIds = ((customFieldsList ?? []) as any[])
+      .filter((f) => /cpf|cnpj|documento/i.test(String(f.field_name || '')))
+      .map((f) => f.id as string)
+
+    const [convLookupRes, cpfValuesRes, cpfAuditRes] = await Promise.all([
+      fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
+        db
+          .from('conversations')
+          .select('id, contact_id')
+          .in('contact_id', chunk)
+          .order('id', { ascending: true })
+          .range(from, to)
+      ),
+      cpfFieldIds.length > 0
+        ? fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
+            db
+              .from('contact_custom_values')
+              .select('contact_id, custom_field_id, value')
+              .in('contact_id', chunk)
+              .in('custom_field_id', cpfFieldIds)
+              .order('contact_id', { ascending: true })
+              .range(from, to)
+          )
+        : Promise.resolve({ data: [] as any[], error: null }),
+      fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
+        db
+          .from('distribution_audit_logs')
+          .select('contact_id, cpf, created_at')
+          .in('contact_id', chunk)
+          .not('cpf', 'is', null)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to)
+      ),
+    ])
+
+    const cpfByContact = new Map<string, string>()
+    for (const v of (cpfValuesRes.data ?? []) as any[]) {
+      const formatted = v.value ? formatCpfCnpj(String(v.value)) : ''
+      if (v.contact_id && formatted && !cpfByContact.has(v.contact_id)) {
+        cpfByContact.set(v.contact_id, formatted)
+      }
+    }
+    for (const a of (cpfAuditRes.data ?? []) as any[]) {
+      const formatted = a.cpf ? formatCpfCnpj(String(a.cpf)) : ''
+      if (a.contact_id && formatted && !cpfByContact.has(a.contact_id)) {
+        cpfByContact.set(a.contact_id, formatted)
+      }
+    }
 
     const convToContact = new Map<string, string>()
     const matchedConvIds: string[] = []
@@ -2096,6 +2155,7 @@ export async function generateAnalyticalReport(
           sentAt: { text: formatDateTimeBR(r.sent_at || r.created_at), raw: r.sent_at || r.created_at },
           contactName: { text: r.contact?.name || 'Contato' },
           phone: { text: r.contact?.phone || '—' },
+          cpfCnpj: { text: (contactId ? cpfByContact.get(contactId) : undefined) || '—' },
           batchName: { text: r.broadcast?.name || 'Disparo' },
           templateName: { text: r.broadcast?.template_name || '—' },
           deliveryStatus: { text: badge.label, badgeTone: badge.tone },
