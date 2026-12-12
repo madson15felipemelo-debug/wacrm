@@ -90,6 +90,14 @@ export function canSendMessages(role: AccountRole): boolean {
 }
 
 /**
+ * Owner-only destructive channel management: disconnecting/removing a
+ * WhatsApp number or Business Manager from the account.
+ */
+export function canDeleteWhatsAppChannel(role: AccountRole): boolean {
+  return role === "owner";
+}
+
+/**
  * Viewer: read-only across everything. Provided as a positive
  * predicate so UI gates read naturally (`if (canViewOnly(role))`
  * shows the "Read-only" tooltip without inverting `canSendMessages`).

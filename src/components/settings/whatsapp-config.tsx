@@ -20,13 +20,24 @@ import {
   Pencil,
   X,
   ShieldCheck,
+  ShieldAlert,
+  Lock,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { SettingsPanelHead } from './settings-panel-head';
 import { WhatsAppBusinessProfileCard } from './whatsapp-business-profile-card';
 import { WhatsAppFinanceCard } from './whatsapp-finance-card';
@@ -56,7 +67,14 @@ type RegistrationProbe = {
 };
 
 export function WhatsAppConfig() {
-  const { user, accountId, loading: authLoading, profileLoading } = useAuth();
+  const {
+    user,
+    accountId,
+    isOwner,
+    canEditSettings,
+    loading: authLoading,
+    profileLoading,
+  } = useAuth();
 
   const [loading, setLoading] = useState(true);
   const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
@@ -67,6 +85,9 @@ export function WhatsAppConfig() {
   const [testingId, setTestingId] = useState<string | null>(null);
   const [promotingId, setPromotingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<WhatsAppChannelSummary | null>(null);
+  const [deleteAck, setDeleteAck] = useState(false);
+  const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [showToken, setShowToken] = useState(false);
 
   const [connectionStatusById, setConnectionStatusById] = useState<
@@ -331,17 +352,49 @@ export function WhatsAppConfig() {
     }
   };
 
-  const handleDelete = async (ch: WhatsAppChannelSummary) => {
-    const confirmed = window.confirm(
-      `Remover a linha "${formatChannelName(ch)}" (${ch.display_phone || ch.phone_number_id}) do CRM?\n\nAs conversas e histórico serão preservados, mas esta linha deixará de enviar e receber até ser reconectada.`,
-    );
-    if (!confirmed) return;
+  const openDeleteModal = (ch: WhatsAppChannelSummary) => {
+    if (!isOwner) {
+      toast.error(
+        'Permissão negada: apenas o proprietário (Owner) da conta pode remover um número ou BM.',
+      );
+      return;
+    }
+    setDeleteTarget(ch);
+    setDeleteAck(false);
+    setDeleteConfirmInput('');
+  };
+
+  const closeDeleteModal = () => {
+    if (deletingId) return;
+    setDeleteTarget(null);
+    setDeleteAck(false);
+    setDeleteConfirmInput('');
+  };
+
+  const deleteExpectedName = deleteTarget ? formatChannelName(deleteTarget) : '';
+  const deleteMatchesName =
+    Boolean(deleteTarget) &&
+    deleteConfirmInput.trim().toLowerCase() === deleteExpectedName.trim().toLowerCase();
+  const canConfirmDelete = Boolean(
+    isOwner && deleteTarget && deleteAck && deleteMatchesName && !deletingId,
+  );
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget || !canConfirmDelete) return;
+    const ch = deleteTarget;
 
     setDeletingId(ch.id);
     try {
       const res = await fetch(
         `/api/whatsapp/config?config_id=${encodeURIComponent(ch.id)}`,
-        { method: 'DELETE' },
+        {
+          method: 'DELETE',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            acknowledged: true,
+            confirm_text: deleteConfirmInput.trim(),
+          }),
+        },
       );
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -355,7 +408,10 @@ export function WhatsAppConfig() {
       setSelectedId(nextList[0]?.id ?? null);
       if (editingId === ch.id) setFormMode('closed');
       if (nextList.length === 0) setFormMode('create');
-      toast.success('Linha removida do CRM.');
+      setDeleteTarget(null);
+      setDeleteAck(false);
+      setDeleteConfirmInput('');
+      toast.success(`Linha "${formatChannelName(ch)}" removida do CRM.`);
     } catch {
       toast.error('Erro ao remover linha.');
     } finally {
@@ -412,14 +468,16 @@ export function WhatsAppConfig() {
           title="Números WhatsApp & BMs"
           description="Gerencie múltiplas linhas oficiais da Cloud API e diferentes Business Managers no mesmo CRM."
         />
-        <Button
-          type="button"
-          onClick={openCreateForm}
-          className="h-9 shrink-0 gap-1.5 cursor-pointer"
-        >
-          <Plus className="h-4 w-4" />
-          Conectar Novo Número / BM
-        </Button>
+        {canEditSettings && (
+          <Button
+            type="button"
+            onClick={openCreateForm}
+            className="h-9 shrink-0 gap-1.5 cursor-pointer"
+          >
+            <Plus className="h-4 w-4" />
+            Conectar Novo Número / BM
+          </Button>
+        )}
       </div>
 
       {/* ================= CONNECTED CHANNELS GRID ================= */}
@@ -544,18 +602,20 @@ export function WhatsAppConfig() {
                         Testar
                       </Button>
 
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => openEditForm(ch)}
-                        className="h-7 gap-1 px-2 text-[11px] cursor-pointer"
-                      >
-                        <Pencil className="h-3 w-3" />
-                        Editar
-                      </Button>
+                      {canEditSettings && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => openEditForm(ch)}
+                          className="h-7 gap-1 px-2 text-[11px] cursor-pointer"
+                        >
+                          <Pencil className="h-3 w-3" />
+                          Editar
+                        </Button>
+                      )}
 
-                      {!ch.is_primary && (
+                      {canEditSettings && !ch.is_primary && (
                         <Button
                           type="button"
                           size="sm"
@@ -574,21 +634,30 @@ export function WhatsAppConfig() {
                       )}
                     </div>
 
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={deletingId === ch.id}
-                      onClick={() => void handleDelete(ch)}
-                      className="h-7 px-2 text-[11px] text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 cursor-pointer"
-                      title="Remover linha do CRM"
-                    >
-                      {deletingId === ch.id ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <Trash2 className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
+                    {isOwner ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={deletingId === ch.id}
+                        onClick={() => openDeleteModal(ch)}
+                        className="h-7 gap-1 px-2 text-[11px] text-muted-foreground hover:bg-rose-500/10 hover:text-rose-500 cursor-pointer"
+                        title="Remover linha / BM (requer permissão de proprietário e confirmação)"
+                      >
+                        {deletingId === ch.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    ) : (
+                      <span
+                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] text-muted-foreground/60 select-none"
+                        title="Apenas o proprietário (Owner) da conta pode remover números ou BMs"
+                      >
+                        <Lock className="h-3 w-3" />
+                      </span>
+                    )}
                   </div>
                 </div>
               );
@@ -919,6 +988,135 @@ export function WhatsAppConfig() {
           </AccordionContent>
         </AccordionItem>
       </Accordion>
+
+      {/* ================= SAFE DELETE CONFIRMATION MODAL ================= */}
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open) closeDeleteModal();
+        }}
+      >
+        <DialogContent className="sm:max-w-md border-rose-500/30 p-5">
+          {deleteTarget && (
+            <>
+              <DialogHeader>
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-500/15 text-rose-500">
+                    <ShieldAlert className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <DialogTitle className="text-base text-foreground">
+                      Remover Número / BM do CRM
+                    </DialogTitle>
+                    <DialogDescription className="text-xs">
+                      Ação protegida — exclusiva do proprietário da conta.
+                    </DialogDescription>
+                  </div>
+                </div>
+              </DialogHeader>
+
+              <div className="space-y-3.5 py-1">
+                {/* Target summary box */}
+                <div className="rounded-lg border border-rose-500/25 bg-rose-500/[0.06] p-3 text-xs space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">
+                      {formatChannelName(deleteTarget)}
+                    </span>
+                    {deleteTarget.is_primary && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-500">
+                        <Star className="h-2.5 w-2.5 fill-amber-500" />
+                        Linha Principal
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground">
+                    <span>{deleteTarget.display_phone || deleteTarget.phone_number_id}</span>
+                    {deleteTarget.bm_name && <span>BM: {deleteTarget.bm_name}</span>}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 pt-1 font-mono text-[10px] text-muted-foreground">
+                    <span className="truncate">Phone ID: {deleteTarget.phone_number_id}</span>
+                    <span className="truncate">WABA: {deleteTarget.waba_id || '—'}</span>
+                  </div>
+                </div>
+
+                {/* Primary warning if applicable */}
+                {deleteTarget.is_primary && channels.length > 1 && (
+                  <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-600 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      Esta é a sua <strong>Linha Principal</strong>. Ao removê-la, outra linha
+                      conectada será promovida automaticamente como principal.
+                    </span>
+                  </div>
+                )}
+
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  As conversas, contatos e histórico de disparos serão <strong>preservados</strong>,
+                  mas esta linha deixará imediatamente de enviar e receber mensagens no CRM até que
+                  você a reconecte com o token da Meta.
+                </p>
+
+                {/* Step 1: Explicit acknowledgement checkbox */}
+                <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/25 p-2.5 cursor-pointer select-none">
+                  <Checkbox
+                    checked={deleteAck}
+                    onCheckedChange={(checked) => setDeleteAck(Boolean(checked))}
+                    className="mt-0.5"
+                  />
+                  <span className="text-xs leading-snug text-foreground">
+                    Entendo o impacto e confirmo que desejo desconectar esta linha/BM do CRM.
+                  </span>
+                </label>
+
+                {/* Step 2: Type exact channel name */}
+                <div className="space-y-1.5">
+                  <Label htmlFor="wa-delete-confirm" className="text-xs text-muted-foreground">
+                    Para liberar a exclusão, digite exatamente{' '}
+                    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-semibold text-foreground select-all">
+                      {deleteExpectedName}
+                    </code>
+                  </Label>
+                  <Input
+                    id="wa-delete-confirm"
+                    name="confirm-channel-delete"
+                    autoComplete="off"
+                    placeholder={deleteExpectedName}
+                    value={deleteConfirmInput}
+                    onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                    className="h-9 text-xs"
+                  />
+                </div>
+              </div>
+
+              <DialogFooter className="mt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={closeDeleteModal}
+                  disabled={Boolean(deletingId)}
+                  className="cursor-pointer"
+                >
+                  Cancelar
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={!canConfirmDelete}
+                  onClick={() => void handleConfirmDelete()}
+                  className="gap-1.5 cursor-pointer"
+                >
+                  {deletingId ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Remover Linha / BM
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

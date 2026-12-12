@@ -8,25 +8,35 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import { encrypt, decrypt } from '@/lib/whatsapp/encryption'
 import {
+  formatChannelName,
   listAccountWhatsAppConfigs,
   resolveWhatsAppConfig,
   type ResolvedWhatsAppConfig,
   type WhatsAppChannelSummary,
 } from '@/lib/whatsapp/resolve-config'
+import {
+  canDeleteWhatsAppChannel,
+  canEditSettings,
+  isAccountRole,
+  type AccountRole,
+} from '@/lib/auth/roles'
 
 const MASKED_TOKEN = '••••••••••••••••'
 
-async function resolveAccountId(
+async function resolveAccountContext(
   supabase: Awaited<ReturnType<typeof createClient>>,
   userId: string,
-): Promise<string | null> {
+): Promise<{ accountId: string; role: AccountRole | null } | null> {
   const { data, error } = await supabase
     .from('profiles')
-    .select('account_id')
+    .select('account_id, account_role')
     .eq('user_id', userId)
     .maybeSingle()
   if (error || !data?.account_id) return null
-  return data.account_id as string
+  return {
+    accountId: data.account_id as string,
+    role: isAccountRole(data.account_role) ? data.account_role : null,
+  }
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -78,8 +88,8 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
+    const ctx = await resolveAccountContext(supabase, user.id)
+    if (!ctx) {
       return NextResponse.json(
         {
           connected: false,
@@ -90,6 +100,7 @@ export async function GET(request: Request) {
         { status: 200 },
       )
     }
+    const { accountId } = ctx
 
     const { searchParams } = new URL(request.url)
     const listOnly = searchParams.get('list') === 'true'
@@ -206,13 +217,23 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
+    const ctx = await resolveAccountContext(supabase, user.id)
+    if (!ctx) {
       return NextResponse.json(
         { error: 'Your profile is not linked to an account.' },
         { status: 403 },
       )
     }
+    if (!ctx.role || !canEditSettings(ctx.role)) {
+      return NextResponse.json(
+        {
+          error:
+            'Apenas administradores ou o proprietário da conta podem configurar números do WhatsApp.',
+        },
+        { status: 403 },
+      )
+    }
+    const { accountId } = ctx
 
     const body = await request.json()
     const {
@@ -522,13 +543,23 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
+    const ctx = await resolveAccountContext(supabase, user.id)
+    if (!ctx) {
       return NextResponse.json(
         { error: 'Your profile is not linked to an account.' },
         { status: 403 }
       )
     }
+    if (!ctx.role || !canEditSettings(ctx.role)) {
+      return NextResponse.json(
+        {
+          error:
+            'Apenas administradores ou o proprietário da conta podem alterar linhas do WhatsApp.',
+        },
+        { status: 403 }
+      )
+    }
+    const { accountId } = ctx
 
     const body = (await request.json()) as {
       id?: string
@@ -608,24 +639,64 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
     }
 
-    const accountId = await resolveAccountId(supabase, user.id)
-    if (!accountId) {
+    const ctx = await resolveAccountContext(supabase, user.id)
+    if (!ctx) {
       return NextResponse.json(
         { error: 'Your profile is not linked to an account.' },
         { status: 403 },
       )
     }
+    if (!ctx.role || !canDeleteWhatsAppChannel(ctx.role)) {
+      return NextResponse.json(
+        {
+          error:
+            'Permissão negada: apenas o proprietário (Owner) da conta pode remover um número ou BM do CRM.',
+        },
+        { status: 403 },
+      )
+    }
+    const { accountId } = ctx
 
     const { searchParams } = new URL(request.url)
     const configId = searchParams.get('config_id')
+    if (!configId) {
+      return NextResponse.json(
+        { error: 'Informe o identificador da linha (config_id) para remover.' },
+        { status: 400 },
+      )
+    }
+
+    const body = (await request.json().catch(() => ({}))) as {
+      confirm_text?: string
+      acknowledged?: boolean
+    }
 
     const allConfigs = await listAccountWhatsAppConfigs(supabase, accountId)
-    const target = configId
-      ? allConfigs.find((c) => c.id === configId)
-      : allConfigs[0]
+    const target = allConfigs.find((c) => c.id === configId)
 
     if (!target) {
-      return NextResponse.json({ success: true, channels: [] })
+      return NextResponse.json(
+        { error: 'Linha não encontrada.' },
+        { status: 404 },
+      )
+    }
+
+    const expectedLabel = formatChannelName(target).trim().toLowerCase()
+    const typedConfirmation =
+      typeof body.confirm_text === 'string' ? body.confirm_text.trim().toLowerCase() : ''
+
+    const matchesExpected =
+      typedConfirmation.length > 0 &&
+      (typedConfirmation === expectedLabel ||
+        typedConfirmation === target.phone_number_id.trim().toLowerCase())
+
+    if (body.acknowledged !== true || !matchesExpected) {
+      return NextResponse.json(
+        {
+          error: `Confirmação obrigatória inválida. Marque a caixa de ciência e digite exatamente "${formatChannelName(target)}" para remover esta linha/BM.`,
+        },
+        { status: 400 },
+      )
     }
 
     const { error: deleteError } = await supabase

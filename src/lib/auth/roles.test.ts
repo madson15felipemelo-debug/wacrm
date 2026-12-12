@@ -3,6 +3,7 @@ import {
   ACCOUNT_ROLES,
   type AccountRole,
   canDeleteAccount,
+  canDeleteWhatsAppChannel,
   canEditSettings,
   canManageMembers,
   canSendMessages,
@@ -119,6 +120,13 @@ describe("capability predicates", () => {
     expect(canDeleteAccount("admin")).toBe(false);
     expect(canDeleteAccount("agent")).toBe(false);
     expect(canDeleteAccount("viewer")).toBe(false);
+  });
+
+  it("canDeleteWhatsAppChannel: owner only", () => {
+    expect(canDeleteWhatsAppChannel("owner")).toBe(true);
+    expect(canDeleteWhatsAppChannel("admin")).toBe(false);
+    expect(canDeleteWhatsAppChannel("agent")).toBe(false);
+    expect(canDeleteWhatsAppChannel("viewer")).toBe(false);
   });
 
   it("canTransferOwnership: owner only", () => {
