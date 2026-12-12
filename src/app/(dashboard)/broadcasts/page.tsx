@@ -250,7 +250,7 @@ export default function BroadcastsPage() {
     return map;
   }, [channels]);
 
-  const applyQuickRange = (days: number | 'all') => {
+  const applyQuickRange = (days: 'today' | number | 'all') => {
     setPage(1);
     if (days === 'all') {
       setDateRange({
@@ -261,6 +261,15 @@ export default function BroadcastsPage() {
       return;
     }
     const today = startOfDay(new Date());
+    if (days === 'today') {
+      const todayStr = format(today, 'yyyy-MM-dd');
+      setDateRange({
+        startDate: todayStr,
+        endDate: todayStr,
+        label: 'Hoje',
+      });
+      return;
+    }
     const start = subDays(today, days - 1);
     setDateRange({
       startDate: format(start, 'yyyy-MM-dd'),
@@ -775,6 +784,15 @@ export default function BroadcastsPage() {
             histórico. Selecione outro período no calendário ou use os atalhos abaixo.
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => applyQuickRange('today')}
+              className="h-8 text-xs cursor-pointer"
+            >
+              Hoje
+            </Button>
             <Button
               type="button"
               variant="outline"
