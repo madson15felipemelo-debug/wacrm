@@ -2,10 +2,16 @@
 
 import { useEffect, useState, useMemo, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
+import { format, subDays, startOfDay } from 'date-fns';
 import { createClient } from '@/lib/supabase/client';
 import { Broadcast } from '@/types';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover';
 import {
   Table,
   TableBody,
@@ -19,11 +25,14 @@ import {
   type SortDirection,
   type SortState,
 } from '@/components/ui/sortable-header';
+import { MiniCalendarPicker } from '@/components/dashboard/mini-calendar-picker';
+import { localDayKey, parseLocalYmd } from '@/lib/dashboard/date-utils';
 import {
   Radio,
   Plus,
   Search,
-  Calendar,
+  Calendar as CalendarIcon,
+  ChevronDown,
   ArrowUpDown,
   ArrowUp,
   ArrowDown,
@@ -57,7 +66,6 @@ import { cn } from '@/lib/utils';
 const POLL_INTERVAL_MS = 5_000;
 const PAGE_SIZE = 25;
 
-type DatePreset = 'today' | '7d' | '30d' | 'all' | 'custom';
 type BroadcastSortKey =
   | 'created_at'
   | 'name'
@@ -66,23 +74,6 @@ type BroadcastSortKey =
   | 'delivery_rate'
   | 'read_rate'
   | 'status';
-
-function toLocalIsoDate(d: Date): string {
-  const year = d.getFullYear();
-  const month = String(d.getMonth() + 1).padStart(2, '0');
-  const day = String(d.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
-
-function getTodayIso(): string {
-  return toLocalIsoDate(new Date());
-}
-
-function getDaysAgoIso(daysAgo: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  return toLocalIsoDate(d);
-}
 
 function formatNumberPtBr(n: number): string {
   return (n || 0).toLocaleString('pt-BR');
@@ -151,10 +142,21 @@ export default function BroadcastsPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters & sorting
-  const [datePreset, setDatePreset] = useState<DatePreset>('today');
-  const [dateFrom, setDateFrom] = useState<string>(() => getTodayIso());
-  const [dateTo, setDateTo] = useState<string>(() => getTodayIso());
+  // Standard project date picker state — starts on Today (same as Dashboard & Reports)
+  const [calendarOpen, setCalendarOpen] = useState(false);
+  const [dateRange, setDateRange] = useState<{
+    startDate: string | null;
+    endDate: string | null;
+    label: string;
+  }>(() => {
+    const todayYmd = localDayKey(new Date());
+    return {
+      startDate: todayYmd,
+      endDate: todayYmd,
+      label: 'Hoje',
+    };
+  });
+
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [channelFilter, setChannelFilter] = useState<string>('all');
@@ -248,23 +250,23 @@ export default function BroadcastsPage() {
     return map;
   }, [channels]);
 
-  const applyDatePreset = (preset: DatePreset) => {
-    setDatePreset(preset);
+  const applyQuickRange = (days: number | 'all') => {
     setPage(1);
-    const today = getTodayIso();
-    if (preset === 'today') {
-      setDateFrom(today);
-      setDateTo(today);
-    } else if (preset === '7d') {
-      setDateFrom(getDaysAgoIso(6));
-      setDateTo(today);
-    } else if (preset === '30d') {
-      setDateFrom(getDaysAgoIso(29));
-      setDateTo(today);
-    } else if (preset === 'all') {
-      setDateFrom('');
-      setDateTo('');
+    if (days === 'all') {
+      setDateRange({
+        startDate: null,
+        endDate: null,
+        label: 'Todo o período',
+      });
+      return;
     }
+    const today = startOfDay(new Date());
+    const start = subDays(today, days - 1);
+    setDateRange({
+      startDate: format(start, 'yyyy-MM-dd'),
+      endDate: format(today, 'yyyy-MM-dd'),
+      label: `Últimos ${days} dias`,
+    });
   };
 
   const handleSort = (key: BroadcastSortKey, defaultDirection: SortDirection = 'desc') => {
@@ -281,7 +283,7 @@ export default function BroadcastsPage() {
   };
 
   const clearAllFilters = () => {
-    applyDatePreset('all');
+    setDateRange({ startDate: null, endDate: null, label: 'Todo o período' });
     setSearchQuery('');
     setStatusFilter('all');
     setChannelFilter('all');
@@ -289,15 +291,20 @@ export default function BroadcastsPage() {
   };
 
   const hasActiveFilters =
-    datePreset !== 'all' ||
+    dateRange.startDate !== null ||
+    dateRange.endDate !== null ||
     searchQuery.trim().length > 0 ||
     statusFilter !== 'all' ||
     channelFilter !== 'all';
 
   const filteredAndSorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const startMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
-    const endMs = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : null;
+    const startMs = dateRange.startDate
+      ? new Date(`${dateRange.startDate}T00:00:00`).getTime()
+      : null;
+    const endMs = dateRange.endDate
+      ? new Date(`${dateRange.endDate}T23:59:59.999`).getTime()
+      : null;
 
     const filtered = broadcasts.filter((b) => {
       if (startMs !== null || endMs !== null) {
@@ -350,7 +357,7 @@ export default function BroadcastsPage() {
           return 0;
       }
     });
-  }, [broadcasts, dateFrom, dateTo, statusFilter, channelFilter, searchQuery, sort]);
+  }, [broadcasts, dateRange.startDate, dateRange.endDate, statusFilter, channelFilter, searchQuery, sort]);
 
   // KPIs computed for the active filtered slice
   const kpis = useMemo(() => {
@@ -358,7 +365,6 @@ export default function BroadcastsPage() {
     let totalSent = 0;
     let totalDelivered = 0;
     let totalRead = 0;
-    let totalReplied = 0;
     let totalFailed = 0;
     let sendingCount = 0;
     let completedCount = 0;
@@ -368,7 +374,6 @@ export default function BroadcastsPage() {
       totalSent += b.sent_count || 0;
       totalDelivered += b.delivered_count || 0;
       totalRead += b.read_count || 0;
-      totalReplied += b.replied_count || 0;
       totalFailed += b.failed_count || 0;
       if (b.status === 'sending') sendingCount += 1;
       if (b.status === 'sent') completedCount += 1;
@@ -382,7 +387,6 @@ export default function BroadcastsPage() {
       totalSent,
       totalDelivered,
       totalRead,
-      totalReplied,
       totalFailed,
       deliveryRate: percent(totalDelivered, totalRecipients),
       readRate: percent(totalRead, totalRecipients),
@@ -435,6 +439,7 @@ export default function BroadcastsPage() {
   }
 
   const isDateAsc = sort.key === 'created_at' && sort.direction === 'asc';
+  const isTodaySelected = dateRange.label === 'Hoje';
 
   return (
     <div className="space-y-5">
@@ -481,35 +486,183 @@ export default function BroadcastsPage() {
           <p className="mt-1 text-sm text-muted-foreground">{t('subtitle')}</p>
         </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={refreshing}
-            onClick={() => void fetchBroadcasts(false)}
-            className="h-9 gap-1.5 text-xs cursor-pointer"
-            title="Atualizar lista de disparos"
-          >
-            <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
-            Atualizar
-          </Button>
-          <GatedButton
-            canAct={canCreate}
-            gateReason="criar disparos"
-            onClick={() => router.push('/broadcasts/new')}
-            className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
-          >
-            <Plus className="h-4 w-4" />
-            {t('newBroadcast')}
-          </GatedButton>
-        </div>
+        <GatedButton
+          canAct={canCreate}
+          gateReason="criar disparos"
+          onClick={() => router.push('/broadcasts/new')}
+          className="h-9 bg-primary text-primary-foreground hover:bg-primary/90 cursor-pointer"
+        >
+          <Plus className="h-4 w-4" />
+          {t('newBroadcast')}
+        </GatedButton>
       </div>
 
       {/* Live Meta Dispatch Limit, 24h Remaining Quota & Number Health */}
       <WhatsAppNumberHealthBar
         configId={channelFilter !== 'all' ? channelFilter : undefined}
       />
+
+      {/* ================= STANDARD PROJECT FILTER BAR (Matches Dashboard & Reports) ================= */}
+      <div className="flex flex-col gap-3 rounded-xl border border-border bg-card p-3 shadow-xs xl:flex-row xl:items-center xl:justify-between">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Standard MiniCalendarPicker Popover */}
+          <Popover open={calendarOpen} onOpenChange={setCalendarOpen}>
+            <PopoverTrigger className="inline-flex h-8 items-center gap-2 rounded-md border border-border bg-background px-3 text-xs font-medium transition-colors hover:bg-muted cursor-pointer">
+              <CalendarIcon className="h-3.5 w-3.5 text-muted-foreground" />
+              <span className="text-foreground">{dateRange.label}</span>
+              <ChevronDown className="h-3 w-3 opacity-50" />
+            </PopoverTrigger>
+            <PopoverContent
+              className="w-auto border border-border bg-card p-3 shadow-xl"
+              align="start"
+            >
+              <MiniCalendarPicker
+                initialStart={dateRange.startDate ? parseLocalYmd(dateRange.startDate) : null}
+                initialEnd={dateRange.endDate ? parseLocalYmd(dateRange.endDate) : null}
+                onApply={(start, end, label) => {
+                  setDateRange({
+                    startDate: format(start, 'yyyy-MM-dd'),
+                    endDate: format(end, 'yyyy-MM-dd'),
+                    label,
+                  });
+                  setPage(1);
+                  setCalendarOpen(false);
+                }}
+                onCancel={() => setCalendarOpen(false)}
+              />
+              <div className="mt-2 border-t border-border/60 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    applyQuickRange('all');
+                    setCalendarOpen(false);
+                  }}
+                  className="w-full rounded-md px-2 py-1.5 text-center text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground cursor-pointer"
+                >
+                  Ver todo o período ({formatNumberPtBr(broadcasts.length)} disparos)
+                </button>
+              </div>
+            </PopoverContent>
+          </Popover>
+
+          {/* Search */}
+          <div className="relative min-w-[210px] flex-1 sm:max-w-[280px]">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Buscar campanha ou modelo..."
+              className="h-8 bg-background pl-8 pr-7 text-xs"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setPage(1);
+                }}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                aria-label="Limpar busca"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Multi-BM / Channel filter */}
+          {channels.length > 1 && (
+            <div className="relative">
+              <select
+                aria-label="Filtrar por linha WhatsApp / BM"
+                value={channelFilter}
+                onChange={(e) => {
+                  setChannelFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="h-8 appearance-none rounded-md border border-border bg-background py-1 pr-7 pl-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
+              >
+                <option value="all">Todas as linhas ({channels.length})</option>
+                {channels.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {formatChannelName(ch)}
+                    {ch.bm_name ? ` · ${ch.bm_name}` : ''}
+                  </option>
+                ))}
+              </select>
+              <Phone className="pointer-events-none absolute top-2.5 right-2 h-3.5 w-3.5 text-muted-foreground" />
+            </div>
+          )}
+
+          {/* Status filter */}
+          <div className="relative">
+            <select
+              aria-label="Filtrar por status"
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 appearance-none rounded-md border border-border bg-background py-1 pr-7 pl-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
+            >
+              <option value="all">Todos os status</option>
+              <option value="sending">Enviando</option>
+              <option value="sent">Enviado</option>
+              <option value="scheduled">Agendado</option>
+              <option value="failed">Falhou</option>
+              <option value="draft">Rascunho</option>
+            </select>
+            <Filter className="pointer-events-none absolute top-2.5 right-2 h-3.5 w-3.5 text-muted-foreground" />
+          </div>
+
+          {hasActiveFilters && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={clearAllFilters}
+              className="h-8 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+              Limpar
+            </Button>
+          )}
+        </div>
+
+        {/* Right Controls: Quick Ascending/Descending Toggle + Refresh (same pattern as DashboardFiltersBar) */}
+        <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-2 xl:justify-end xl:border-t-0 xl:pt-0">
+          <button
+            type="button"
+            onClick={toggleDateOrderQuick}
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-muted cursor-pointer"
+            title="Alternar entre ordem crescente (mais antigos) e decrescente (mais recentes)"
+          >
+            {sort.key !== 'created_at' ? (
+              <ArrowUpDown className="h-3.5 w-3.5 text-muted-foreground" />
+            ) : isDateAsc ? (
+              <ArrowUp className="h-3.5 w-3.5 text-primary" />
+            ) : (
+              <ArrowDown className="h-3.5 w-3.5 text-primary" />
+            )}
+            <span>{isDateAsc ? 'Ordem crescente' : 'Mais recentes'}</span>
+          </button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => void fetchBroadcasts(false)}
+            className="h-8 gap-1.5 text-xs font-medium cursor-pointer"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} />
+            Atualizar
+          </Button>
+        </div>
+      </div>
 
       {/* ================= EXECUTIVE KPI STRIP ================= */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -593,183 +746,6 @@ export default function BroadcastsPage() {
         </div>
       </div>
 
-      {/* ================= PREMIUM FILTER & SORT BAR ================= */}
-      <div className="rounded-xl border border-border bg-card/90 p-3.5 space-y-3">
-        {/* Top Row: Date Presets + Custom Range + Quick Ascending/Descending Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-              <Calendar className="h-3.5 w-3.5 text-primary" />
-              Período:
-            </span>
-            {(
-              [
-                { id: 'today', label: 'Hoje' },
-                { id: '7d', label: '7 dias' },
-                { id: '30d', label: '30 dias' },
-                { id: 'all', label: 'Tudo' },
-                { id: 'custom', label: 'Personalizado' },
-              ] as const
-            ).map((preset) => {
-              const active = datePreset === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  onClick={() => applyDatePreset(preset.id)}
-                  className={cn(
-                    'h-7 rounded-full border px-3 text-xs font-medium transition-all cursor-pointer',
-                    active
-                      ? 'border-primary bg-primary/15 text-primary shadow-xs'
-                      : 'border-border bg-background/60 text-muted-foreground hover:border-primary/40 hover:text-foreground',
-                  )}
-                >
-                  {preset.label}
-                </button>
-              );
-            })}
-
-            {datePreset === 'custom' && (
-              <div className="ml-1 flex flex-wrap items-center gap-1.5">
-                <Input
-                  type="date"
-                  aria-label="Data inicial"
-                  value={dateFrom}
-                  onChange={(e) => {
-                    setDateFrom(e.target.value);
-                    setPage(1);
-                  }}
-                  className="h-7 w-34 px-2 text-xs"
-                />
-                <span className="text-xs text-muted-foreground">até</span>
-                <Input
-                  type="date"
-                  aria-label="Data final"
-                  value={dateTo}
-                  onChange={(e) => {
-                    setDateTo(e.target.value);
-                    setPage(1);
-                  }}
-                  className="h-7 w-34 px-2 text-xs"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Quick Ascending / Descending Date Sort Toggle */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleDateOrderQuick}
-              className={cn(
-                'inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
-                sort.key === 'created_at'
-                  ? 'border-primary/40 bg-primary/10 text-foreground'
-                  : 'border-border bg-background/60 text-muted-foreground hover:text-foreground',
-              )}
-              title="Alternar entre ordem crescente (mais antigos) e decrescente (mais recentes)"
-            >
-              {sort.key !== 'created_at' ? (
-                <ArrowUpDown className="h-3.5 w-3.5 text-primary" />
-              ) : isDateAsc ? (
-                <ArrowUp className="h-3.5 w-3.5 text-primary" />
-              ) : (
-                <ArrowDown className="h-3.5 w-3.5 text-primary" />
-              )}
-              <span>
-                {isDateAsc ? 'Ordem crescente (Mais antigos)' : 'Mais recentes primeiro'}
-              </span>
-            </button>
-          </div>
-        </div>
-
-        {/* Bottom Row: Search + Channel/BM Filter + Status Filter */}
-        <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-3">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-            <Input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Buscar por nome da campanha ou modelo..."
-              className="h-8 pl-8 pr-8 text-xs"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  setPage(1);
-                }}
-                className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
-                aria-label="Limpar busca"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-
-          {channels.length > 1 && (
-            <div className="flex items-center gap-1.5">
-              <Phone className="h-3.5 w-3.5 text-muted-foreground" />
-              <select
-                aria-label="Filtrar por linha WhatsApp / BM"
-                value={channelFilter}
-                onChange={(e) => {
-                  setChannelFilter(e.target.value);
-                  setPage(1);
-                }}
-                className="h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-              >
-                <option value="all">Todas as Linhas / BMs ({channels.length})</option>
-                {channels.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {formatChannelName(ch)}
-                    {ch.bm_name ? ` · ${ch.bm_name}` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="flex items-center gap-1.5">
-            <Filter className="h-3.5 w-3.5 text-muted-foreground" />
-            <select
-              aria-label="Filtrar por status"
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setPage(1);
-              }}
-              className="h-8 rounded-md border border-input bg-background px-2.5 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
-            >
-              <option value="all">Todos os status</option>
-              <option value="sending">Enviando</option>
-              <option value="sent">Enviado</option>
-              <option value="scheduled">Agendado</option>
-              <option value="failed">Falhou</option>
-              <option value="draft">Rascunho</option>
-            </select>
-          </div>
-
-          {hasActiveFilters && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={clearAllFilters}
-              className="h-8 gap-1 px-2.5 text-xs text-muted-foreground hover:text-foreground cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-              Limpar filtros
-            </Button>
-          )}
-        </div>
-      </div>
-
       {/* ================= TABLE / EMPTY STATES ================= */}
       {broadcasts.length === 0 ? (
         <div className="flex h-64 flex-col items-center justify-center rounded-xl border border-border bg-card">
@@ -788,34 +764,34 @@ export default function BroadcastsPage() {
         </div>
       ) : filteredAndSorted.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-card/60 px-6 py-14 text-center">
-          <Calendar className="mb-3 h-9 w-9 text-muted-foreground/70" />
+          <CalendarIcon className="mb-3 h-9 w-9 text-muted-foreground/70" />
           <p className="text-sm font-semibold text-foreground">
-            {datePreset === 'today' && !searchQuery && statusFilter === 'all'
+            {isTodaySelected && !searchQuery && statusFilter === 'all'
               ? 'Nenhum disparo realizado hoje ainda'
               : 'Nenhum disparo encontrado para os filtros aplicados'}
           </p>
           <p className="mt-1 max-w-md text-xs text-muted-foreground">
             Você possui <strong>{formatNumberPtBr(broadcasts.length)}</strong> disparos no
-            histórico. Escolha outro período abaixo ou inicie uma nova campanha.
+            histórico. Selecione outro período no calendário ou use os atalhos abaixo.
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => applyDatePreset('7d')}
+              onClick={() => applyQuickRange(7)}
               className="h-8 text-xs cursor-pointer"
             >
-              Ver últimos 7 dias
+              Últimos 7 dias
             </Button>
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => applyDatePreset('30d')}
+              onClick={() => applyQuickRange(30)}
               className="h-8 text-xs cursor-pointer"
             >
-              Ver últimos 30 dias
+              Últimos 30 dias
             </Button>
             <Button
               type="button"
@@ -824,7 +800,7 @@ export default function BroadcastsPage() {
               onClick={clearAllFilters}
               className="h-8 text-xs cursor-pointer"
             >
-              Ver todos ({formatNumberPtBr(broadcasts.length)})
+              Todo o período ({formatNumberPtBr(broadcasts.length)})
             </Button>
           </div>
         </div>
