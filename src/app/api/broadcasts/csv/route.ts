@@ -285,8 +285,25 @@ export async function POST(request: Request) {
     const fieldIdByKey = new Map(
       (customFields ?? []).map((f) => [fieldMatchKey(f.field_name as string), f.id as string]),
     )
+    const cpfFallbackFieldId =
+      fieldIdByKey.get('cpf') ??
+      fieldIdByKey.get('cpf cnpj') ??
+      fieldIdByKey.get('cpf/cnpj') ??
+      fieldIdByKey.get('documento') ??
+      null
     const columnFields = parsed.paramHeaders
-      .map((header, col) => ({ col, fieldId: fieldIdByKey.get(fieldMatchKey(header)) }))
+      .map((header, col) => {
+        const key = fieldMatchKey(header)
+        const directId = fieldIdByKey.get(key)
+        if (directId) return { col, fieldId: directId }
+        if (
+          cpfFallbackFieldId &&
+          /^(cpf|cnpj|cpf\s*\/?\s*cnpj|documento|doc)$/i.test(key)
+        ) {
+          return { col, fieldId: cpfFallbackFieldId }
+        }
+        return { col, fieldId: undefined }
+      })
       .filter((c): c is { col: number; fieldId: string } => !!c.fieldId)
     if (columnFields.length > 0) {
       const valueRows = new Map<string, { contact_id: string; custom_field_id: string; value: string }>()

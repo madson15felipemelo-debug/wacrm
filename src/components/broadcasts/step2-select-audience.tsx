@@ -232,26 +232,35 @@ export function Step2SelectAudience({
     [selectedTemplate?.body_text],
   );
 
+  const templateVarCount = useMemo(
+    () => (templateVarIndices.length > 0 ? Math.max(...templateVarIndices) : 0),
+    [templateVarIndices],
+  );
+
   const expectedCsvHeaders = useMemo(() => {
-    const count = templateVarIndices.length > 0 ? Math.max(...templateVarIndices) : 1;
+    const count = templateVarCount > 0 ? templateVarCount : 1;
     const cols = ['telefone'];
     for (let i = 1; i <= count; i++) {
-      cols.push(`variavel${i}`);
+      cols.push(i === 1 ? 'nome' : `variavel${i}`);
     }
+    cols.push('cpf');
     return cols;
-  }, [templateVarIndices]);
+  }, [templateVarCount]);
 
   function handleDownloadSampleCsv() {
     const headerLine = expectedCsvHeaders.join(';');
+    const middleVars = expectedCsvHeaders.slice(2, -1);
     const row1 = [
       '47999999999',
       'Maria Silva',
-      ...expectedCsvHeaders.slice(2).map((_, idx) => `Exemplo ${idx + 2}`),
+      ...middleVars.map((_, idx) => `Exemplo ${idx + 2}`),
+      '12345678900',
     ].join(';');
     const row2 = [
       '11988887777',
       'João Souza',
-      ...expectedCsvHeaders.slice(2).map((_, idx) => `Valor ${idx + 2}`),
+      ...middleVars.map((_, idx) => `Valor ${idx + 2}`),
+      '98765432100',
     ].join(';');
     const csvContent = '\uFEFF' + [headerLine, row1, row2].join('\r\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -424,18 +433,28 @@ export function Step2SelectAudience({
               <span>Estrutura de colunas do arquivo CSV:</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {expectedCsvHeaders.map((col, idx) => (
-                <span
-                  key={col}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-mono"
-                >
-                  <strong className="text-foreground">{col}</strong>
-                  <span className="text-[11px] text-muted-foreground">
-                    {idx === 0 ? '(Telefone WhatsApp)' : `→ {{${idx}}}`}
+              {expectedCsvHeaders.map((col, idx) => {
+                const isCrmOnly = col === 'cpf';
+                return (
+                  <span
+                    key={col}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-border bg-background px-2.5 py-1 text-xs font-mono"
+                  >
+                    <strong className="text-foreground">{col}</strong>
+                    <span className="text-[11px] text-muted-foreground">
+                      {idx === 0
+                        ? '(Telefone WhatsApp)'
+                        : isCrmOnly
+                          ? '(Opcional · CRM / Relatório / Webhook)'
+                          : `→ {{${idx}}}`}
+                    </span>
                   </span>
-                </span>
-              ))}
+                );
+              })}
             </div>
+            <p className="text-[11px] text-muted-foreground">
+              Colunas extras no final (como <code>cpf</code>, <code>contrato</code>, <code>valor</code>, <code>vencimento</code> ou <code>credor</code>) são salvas automaticamente no cadastro do contato, no Relatório Analítico e no Webhook — sem entrar no texto da mensagem.
+            </p>
           </div>
 
           {/* Seletor de arquivo */}
@@ -491,7 +510,12 @@ export function Step2SelectAudience({
                         <th className="px-3 py-1.5 font-mono">telefone</th>
                         {parsedCsvInfo.paramHeaders.map((h, i) => (
                           <th key={i} className="px-3 py-1.5 font-mono">
-                            {h} <span className="text-primary">({`{{${i + 1}}}`})</span>
+                            {h}{' '}
+                            {i < templateVarCount ? (
+                              <span className="text-primary">({`{{${i + 1}}}`})</span>
+                            ) : (
+                              <span className="text-emerald-500">(CRM / Relatório)</span>
+                            )}
                           </th>
                         ))}
                       </tr>
