@@ -1,8 +1,74 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { supabaseAdmin } from '@/lib/automations/admin-client';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { uploadResumableMedia } from '@/lib/whatsapp/meta-api';
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config';
+
+async function countChannelBroadcastSends(
+  accountId: string,
+  configId: string,
+  nowMs: number,
+): Promise<{ usedLast24h: number; usedLast7d: number }> {
+  const admin = supabaseAdmin();
+  const iso24hAgo = new Date(nowMs - 24 * 3600 * 1000).toISOString();
+  const iso48hAgoMs = nowMs - 48 * 3600 * 1000;
+  const iso7dAgo = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
+  const iso8dAgo = new Date(nowMs - 8 * 24 * 3600 * 1000).toISOString();
+
+  // Step 1: fast index scan on `broadcasts` (account_id, whatsapp_config_id, created_at)
+  const { data: recentBroadcasts, error: bErr } = await admin
+    .from('broadcasts')
+    .select('id, created_at')
+    .eq('account_id', accountId)
+    .eq('whatsapp_config_id', configId)
+    .gte('created_at', iso8dAgo);
+
+  if (bErr) {
+    console.error('[whatsapp/profile] recent broadcasts lookup failed:', bErr.message);
+    return { usedLast24h: 0, usedLast7d: 0 };
+  }
+
+  const rows = (recentBroadcasts ?? []) as { id: string; created_at: string }[];
+  if (rows.length === 0) {
+    return { usedLast24h: 0, usedLast7d: 0 };
+  }
+
+  const ids7d = rows.map((r) => r.id);
+  const ids48h = rows
+    .filter((r) => new Date(r.created_at).getTime() >= iso48hAgoMs)
+    .map((r) => r.id);
+
+  // Step 2: indexed count on `broadcast_recipients` by `broadcast_id` (no RLS per-row subquery)
+  const [res24h, res7d] = await Promise.all([
+    ids48h.length > 0
+      ? admin
+          .from('broadcast_recipients')
+          .select('id', { count: 'exact', head: true })
+          .in('broadcast_id', ids48h)
+          .in('status', ['sent', 'delivered', 'read', 'replied'])
+          .gte('sent_at', iso24hAgo)
+      : Promise.resolve({ count: 0, error: null }),
+    admin
+      .from('broadcast_recipients')
+      .select('id', { count: 'exact', head: true })
+      .in('broadcast_id', ids7d)
+      .in('status', ['sent', 'delivered', 'read', 'replied'])
+      .gte('sent_at', iso7dAgo),
+  ]);
+
+  if (res24h.error) {
+    console.error('[whatsapp/profile] 24h count failed:', res24h.error.message);
+  }
+  if (res7d.error) {
+    console.error('[whatsapp/profile] 7d count failed:', res7d.error.message);
+  }
+
+  return {
+    usedLast24h: res24h.count ?? 0,
+    usedLast7d: res7d.count ?? 0,
+  };
+}
 
 const META_API_VERSION = 'v21.0';
 
@@ -150,7 +216,6 @@ export async function GET(request: Request) {
     }
 
     const {
-      supabase,
       accountId,
       configId: resolvedConfigId,
       phoneNumberId,
@@ -159,10 +224,8 @@ export async function GET(request: Request) {
     } = creds;
 
     const nowMs = Date.now();
-    const iso24hAgo = new Date(nowMs - 24 * 3600 * 1000).toISOString();
-    const iso7dAgo = new Date(nowMs - 7 * 24 * 3600 * 1000).toISOString();
 
-    const [profileRes, phoneRes, wabaPhonesRes, wabaMetaRes, sent24hRes, sent7dRes] =
+    const [profileRes, phoneRes, wabaPhonesRes, wabaMetaRes, sendCounts] =
       await Promise.all([
         fetch(
           `${META_API_BASE}/${phoneNumberId}/whatsapp_business_profile?fields=about,address,description,email,profile_picture_url,websites,vertical`,
@@ -196,26 +259,7 @@ export async function GET(request: Request) {
               },
             )
           : Promise.resolve(null),
-        supabase
-          .from('broadcast_recipients')
-          .select('id, status, broadcasts!inner(account_id, whatsapp_config_id)', {
-            count: 'exact',
-            head: true,
-          })
-          .eq('broadcasts.account_id', accountId)
-          .eq('broadcasts.whatsapp_config_id', resolvedConfigId)
-          .in('status', ['sent', 'delivered', 'read', 'replied'])
-          .gte('sent_at', iso24hAgo),
-        supabase
-          .from('broadcast_recipients')
-          .select('id, status, broadcasts!inner(account_id, whatsapp_config_id)', {
-            count: 'exact',
-            head: true,
-          })
-          .eq('broadcasts.account_id', accountId)
-          .eq('broadcasts.whatsapp_config_id', resolvedConfigId)
-          .in('status', ['sent', 'delivered', 'read', 'replied'])
-          .gte('sent_at', iso7dAgo),
+        countChannelBroadcastSends(accountId, resolvedConfigId, nowMs),
       ]);
 
     const profileJson = await profileRes.json().catch(() => ({}));
@@ -244,8 +288,8 @@ export async function GET(request: Request) {
       phoneJson?.messaging_limit_tier ||
       'TIER_250';
     const tierInfo = parseTierNumericLimit(resolvedPrimaryTier);
-    const usedLast24h = sent24hRes.count ?? 0;
-    const usedLast7d = sent7dRes.count ?? 0;
+    const usedLast24h = sendCounts.usedLast24h;
+    const usedLast7d = sendCounts.usedLast7d;
     const remainingToday =
       tierInfo.dailyLimit > 0
         ? Math.max(0, tierInfo.dailyLimit - usedLast24h)
