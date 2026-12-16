@@ -376,8 +376,24 @@
         "email": "Email",
         "company": "Company",
         "tags": "Tags",
+        "broadcasts": "Broadcasts",
         "createdAt": "Created"
       },
+      "broadcastFilter": {
+        "all": "All",
+        "allowed": "Allowed",
+        "blocked": "Blocked"
+      },
+      "statusBlocked": "Blocked",
+      "statusAllowed": "Allowed",
+      "blockedTooltip": "Blocked from future broadcasts on {date}",
+      "blockBroadcastsAction": "Block broadcasts",
+      "unblockBroadcastsAction": "Unblock broadcasts",
+      "toastBlocked": "Contact blocked from future broadcasts",
+      "toastUnblocked": "Broadcasts unblocked for this contact",
+      "toastBulkBlocked": "{count} contacts blocked from broadcasts",
+      "toastBulkUnblocked": "Broadcasts unblocked for {count} contacts",
+      "toastOptOutFailed": "Failed to update broadcast block status",
       "loading": "Loading contacts...",
       "noContactsMatch": "No contacts match your filters.",
       "noContactsYet": "No contacts yet.",
@@ -491,7 +507,16 @@
       "toastCustomFieldsSaved": "Custom fields saved",
       "toastCustomFieldsFailed": "Failed to save custom fields",
       "toastTemplateSent": "Template \"{name}\" sent",
-      "toastTemplateFailed": "Failed to send template: {reason}"
+      "toastTemplateFailed": "Failed to send template: {reason}",
+      "broadcastBlockedTitle": "Blocked from future broadcasts",
+      "broadcastBlockedDesc": "Blocked on {date}. This number is automatically skipped in future mass broadcasts.",
+      "broadcastAllowedTitle": "Allowed for broadcasts",
+      "broadcastAllowedDesc": "This number can receive campaigns and broadcasts normally.",
+      "blockBroadcastsBtn": "Block broadcasts",
+      "unblockBroadcastsBtn": "Unblock broadcasts",
+      "toastBlocked": "Contact blocked from future broadcasts",
+      "toastUnblocked": "Broadcasts unblocked for this contact",
+      "toastOptOutFailed": "Failed to update broadcast block status"
     },
     "importModal": {
       "title": "Import Contacts",

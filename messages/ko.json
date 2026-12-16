@@ -342,8 +342,24 @@
         "email": "이메일",
         "company": "회사",
         "tags": "태그",
+        "broadcasts": "발송 상태",
         "createdAt": "생성일"
       },
+      "broadcastFilter": {
+        "all": "전체",
+        "allowed": "허용됨",
+        "blocked": "차단됨"
+      },
+      "statusBlocked": "차단됨",
+      "statusAllowed": "허용됨",
+      "blockedTooltip": "{date}에 향후 대량 발송이 차단됨",
+      "blockBroadcastsAction": "대량 발송 차단",
+      "unblockBroadcastsAction": "대량 발송 차단 해제",
+      "toastBlocked": "향후 대량 발송이 차단되었습니다",
+      "toastUnblocked": "대량 발송 차단이 해제되었습니다",
+      "toastBulkBlocked": "{count}개 연락처의 대량 발송이 차단되었습니다",
+      "toastBulkUnblocked": "{count}개 연락처의 대량 발송 차단이 해제되었습니다",
+      "toastOptOutFailed": "발송 차단 상태를 업데이트하지 못했습니다",
       "loading": "연락처를 불러오는 중...",
       "noContactsMatch": "필터와 일치하는 연락처가 없습니다.",
       "noContactsYet": "아직 연락처가 없습니다.",
@@ -456,7 +472,16 @@
       "toastCustomFieldsSaved": "커스텀 필드가 저장되었습니다",
       "toastCustomFieldsFailed": "커스텀 필드를 저장하지 못했습니다",
       "toastTemplateSent": "\"{name}\" 템플릿을 보냈습니다",
-      "toastTemplateFailed": "템플릿을 보내지 못했습니다: {reason}"
+      "toastTemplateFailed": "템플릿을 보내지 못했습니다: {reason}",
+      "broadcastBlockedTitle": "향후 대량 발송 차단됨",
+      "broadcastBlockedDesc": "{date}에 차단됨. 이 번호는 향후 대량 발송에서 자동으로 제외됩니다.",
+      "broadcastAllowedTitle": "대량 발송 허용됨",
+      "broadcastAllowedDesc": "이 번호는 캠페인 및 대량 발송을 정상적으로 받을 수 있습니다.",
+      "blockBroadcastsBtn": "발송 차단",
+      "unblockBroadcastsBtn": "차단 해제",
+      "toastBlocked": "향후 대량 발송이 차단되었습니다",
+      "toastUnblocked": "대량 발송 차단이 해제되었습니다",
+      "toastOptOutFailed": "발송 차단 상태를 업데이트하지 못했습니다"
     },
     "importModal": {
       "title": "연락처 가져오기",

@@ -3,7 +3,9 @@
 import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
+import { setOptOut } from '@/lib/contacts/opt-out';
 import { useAuth } from '@/hooks/use-auth';
+import { useCan } from '@/hooks/use-can';
 import { formatCurrency } from '@/lib/currency';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag, ContactNote, CustomField, ContactCustomValue, Deal, MessageTemplate } from '@/types';
@@ -39,6 +41,9 @@ import {
   X,
   DollarSign,
   LayoutTemplate,
+  BellOff,
+  BellRing,
+  CheckCircle2,
 } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 
@@ -58,10 +63,12 @@ export function ContactDetailView({
   const t = useTranslations('Contacts.detailView');
   const supabase = createClient();
   const { accountId, defaultCurrency } = useAuth();
+  const canEdit = useCan('send-messages');
 
   const [contact, setContact] = useState<Contact | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedPhone, setCopiedPhone] = useState(false);
+  const [togglingOptOut, setTogglingOptOut] = useState(false);
 
   // Send template — lets the business initiate (or re-open) a conversation
   // with this contact by sending an approved template. The send route
@@ -195,6 +202,25 @@ export function ContactDetailView({
     await navigator.clipboard.writeText(contact.phone);
     setCopiedPhone(true);
     setTimeout(() => setCopiedPhone(false), 2000);
+  }
+
+  async function handleToggleOptOut() {
+    if (!contact || !accountId || !canEdit) return;
+    const nextBlocked = !contact.opted_out_at;
+    setTogglingOptOut(true);
+    const { error } = await setOptOut(supabase, accountId, contact.phone, nextBlocked);
+    setTogglingOptOut(false);
+    if (error) {
+      toast.error(t('toastOptOutFailed'));
+      return;
+    }
+    setContact((prev) =>
+      prev
+        ? { ...prev, opted_out_at: nextBlocked ? new Date().toISOString() : null }
+        : prev,
+    );
+    toast.success(nextBlocked ? t('toastBlocked') : t('toastUnblocked'));
+    onUpdated();
   }
 
   async function saveDetails() {
@@ -432,7 +458,7 @@ export function ContactDetailView({
                   </div>
                 </div>
               </div>
-              <div className="mt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   onClick={() => setTemplatePickerOpen(true)}
@@ -446,6 +472,67 @@ export function ContactDetailView({
                   )}
                   {t('sendTemplateBtn')}
                 </Button>
+              </div>
+
+              {/* Broadcast opt-out status card */}
+              <div
+                className={`mt-3 flex items-center justify-between gap-3 rounded-lg border px-3 py-2.5 ${
+                  contact.opted_out_at
+                    ? 'border-rose-500/30 bg-rose-500/10'
+                    : 'border-border bg-muted/40'
+                }`}
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold">
+                    {contact.opted_out_at ? (
+                      <>
+                        <BellOff className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <span className="text-rose-700 dark:text-rose-300">
+                          {t('broadcastBlockedTitle')}
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="text-foreground">
+                          {t('broadcastAllowedTitle')}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    {contact.opted_out_at
+                      ? t('broadcastBlockedDesc', {
+                          date: new Date(contact.opted_out_at).toLocaleDateString('pt-BR'),
+                        })
+                      : t('broadcastAllowedDesc')}
+                  </p>
+                </div>
+                {canEdit && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={contact.opted_out_at ? 'default' : 'outline'}
+                    disabled={togglingOptOut}
+                    onClick={() => void handleToggleOptOut()}
+                    className={
+                      contact.opted_out_at
+                        ? 'shrink-0 bg-emerald-600 text-white hover:bg-emerald-700'
+                        : 'shrink-0 border-rose-500/30 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400'
+                    }
+                  >
+                    {togglingOptOut ? (
+                      <Loader2 className="size-3.5 animate-spin" />
+                    ) : contact.opted_out_at ? (
+                      <BellRing className="size-3.5" />
+                    ) : (
+                      <BellOff className="size-3.5" />
+                    )}
+                    {contact.opted_out_at
+                      ? t('unblockBroadcastsBtn')
+                      : t('blockBroadcastsBtn')}
+                  </Button>
+                )}
               </div>
             </SheetHeader>
 

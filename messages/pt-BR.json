@@ -376,8 +376,24 @@
         "email": "E-mail",
         "company": "Empresa",
         "tags": "Etiquetas",
+        "broadcasts": "Disparos",
         "createdAt": "Criado em"
       },
+      "broadcastFilter": {
+        "all": "Todos",
+        "allowed": "Liberados",
+        "blocked": "Bloqueados"
+      },
+      "statusBlocked": "Bloqueado",
+      "statusAllowed": "Liberado",
+      "blockedTooltip": "Bloqueado para próximos disparos em {date}",
+      "blockBroadcastsAction": "Bloquear disparos",
+      "unblockBroadcastsAction": "Desbloquear disparos",
+      "toastBlocked": "Contato bloqueado para próximos disparos",
+      "toastUnblocked": "Disparos desbloqueados para este contato",
+      "toastBulkBlocked": "{count} contatos bloqueados para disparos",
+      "toastBulkUnblocked": "Disparos desbloqueados para {count} contatos",
+      "toastOptOutFailed": "Não foi possível atualizar o bloqueio de disparos",
       "loading": "Carregando contatos...",
       "noContactsMatch": "Nenhum contato corresponde aos filtros.",
       "noContactsYet": "Nenhum contato ainda.",
@@ -491,7 +507,16 @@
       "toastCustomFieldsSaved": "Campos personalizados salvos",
       "toastCustomFieldsFailed": "Falha ao salvar os campos personalizados",
       "toastTemplateSent": "Modelo \"{name}\" enviado",
-      "toastTemplateFailed": "Falha ao enviar o modelo: {reason}"
+      "toastTemplateFailed": "Falha ao enviar o modelo: {reason}",
+      "broadcastBlockedTitle": "Bloqueado para próximos disparos",
+      "broadcastBlockedDesc": "Bloqueado em {date}. Este número é pulado automaticamente em novos disparos em massa.",
+      "broadcastAllowedTitle": "Liberado para disparos",
+      "broadcastAllowedDesc": "Este número pode receber campanhas e disparos normalmente.",
+      "blockBroadcastsBtn": "Bloquear disparos",
+      "unblockBroadcastsBtn": "Desbloquear disparos",
+      "toastBlocked": "Contato bloqueado para próximos disparos",
+      "toastUnblocked": "Disparos desbloqueados para este contato",
+      "toastOptOutFailed": "Não foi possível atualizar o bloqueio de disparos"
     },
     "importModal": {
       "title": "Importar contatos",

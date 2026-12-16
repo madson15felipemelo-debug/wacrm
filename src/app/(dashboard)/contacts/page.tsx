@@ -49,13 +49,18 @@ import {
   SlidersHorizontal,
   Filter,
   X,
+  BellOff,
+  BellRing,
+  CheckCircle2,
 } from 'lucide-react';
 import { ContactForm } from '@/components/contacts/contact-form';
 import { ContactDetailView } from '@/components/contacts/contact-detail-view';
 import { ImportModal } from '@/components/contacts/import-modal';
 import { CustomFieldsManager } from '@/components/contacts/custom-fields-manager';
+import { useAuth } from '@/hooks/use-auth';
 import { useCan } from '@/hooks/use-can';
 import { GatedButton } from '@/components/ui/gated-button';
+import { setOptOut } from '@/lib/contacts/opt-out';
 import { useTranslations } from 'next-intl';
 
 const PAGE_SIZE = 25;
@@ -67,6 +72,7 @@ interface ContactWithTags extends Contact {
 export default function ContactsPage() {
   const t = useTranslations('Contacts.page');
   const supabase = createClient();
+  const { accountId } = useAuth();
   const canEdit = useCan('send-messages');
   const canEditSettings = useCan('edit-settings');
 
@@ -77,6 +83,9 @@ export default function ContactsPage() {
   const [totalCount, setTotalCount] = useState(0);
   // Tag filter — contacts shown must have ANY of these tags (OR).
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
+  const [broadcastFilter, setBroadcastFilter] = useState<'all' | 'allowed' | 'blocked'>('all');
+  const [togglingOptOutId, setTogglingOptOutId] = useState<string | null>(null);
+  const [bulkTogglingOptOut, setBulkTogglingOptOut] = useState(false);
 
   // Modals
   const [formOpen, setFormOpen] = useState(false);
@@ -151,14 +160,29 @@ export default function ContactsPage() {
         return;
       }
       const rows = (data ?? []) as { contact: Contact; total_count: number }[];
-      contactRows = rows.map((r) => r.contact);
-      count = rows.length > 0 ? Number(rows[0].total_count) : 0;
+      const allTagContacts = rows.map((r) => r.contact);
+      if (broadcastFilter === 'blocked') {
+        contactRows = allTagContacts.filter((c) => Boolean(c.opted_out_at));
+        count = contactRows.length;
+      } else if (broadcastFilter === 'allowed') {
+        contactRows = allTagContacts.filter((c) => !c.opted_out_at);
+        count = contactRows.length;
+      } else {
+        contactRows = allTagContacts;
+        count = rows.length > 0 ? Number(rows[0].total_count) : 0;
+      }
     } else {
       let query = supabase
         .from('contacts')
         .select('*', { count: 'exact' })
         .order('created_at', { ascending: false })
         .range(from, to);
+
+      if (broadcastFilter === 'blocked') {
+        query = query.not('opted_out_at', 'is', null);
+      } else if (broadcastFilter === 'allowed') {
+        query = query.is('opted_out_at', null);
+      }
 
       if (term) {
         const like = `%${term}%`;
@@ -207,7 +231,7 @@ export default function ContactsPage() {
 
     setContacts(enriched);
     setLoading(false);
-  }, [supabase, page, search, selectedTagIds, tagsMap, t]);
+  }, [supabase, page, search, selectedTagIds, broadcastFilter, tagsMap, t]);
 
   // Load-once-on-mount-ish data fetches. Each setter inside runs
   // inside an async promise completion (Supabase await), not
@@ -314,6 +338,44 @@ export default function ContactsPage() {
     setBulkDeleteOpen(false);
   }
 
+  async function handleToggleOptOut(contact: Contact) {
+    if (!accountId || !canEdit) return;
+    const nextBlocked = !contact.opted_out_at;
+    setTogglingOptOutId(contact.id);
+    const { error } = await setOptOut(supabase, accountId, contact.phone, nextBlocked);
+    setTogglingOptOutId(null);
+    if (error) {
+      toast.error(t('toastOptOutFailed'));
+      return;
+    }
+    toast.success(nextBlocked ? t('toastBlocked') : t('toastUnblocked'));
+    fetchContacts();
+  }
+
+  async function handleBulkOptOut(blocked: boolean) {
+    if (!accountId || !canEdit) return;
+    const targets = contacts.filter((c) => selected.has(c.id));
+    if (targets.length === 0) return;
+    setBulkTogglingOptOut(true);
+    let failed = 0;
+    for (const c of targets) {
+      const { error } = await setOptOut(supabase, accountId, c.phone, blocked);
+      if (error) failed += 1;
+    }
+    setBulkTogglingOptOut(false);
+    if (failed > 0) {
+      toast.error(t('toastOptOutFailed'));
+    } else {
+      toast.success(
+        blocked
+          ? t('toastBulkBlocked', { count: targets.length })
+          : t('toastBulkUnblocked', { count: targets.length }),
+      );
+      setSelected(new Set());
+    }
+    fetchContacts();
+  }
+
   const totalPages = Math.ceil(totalCount / PAGE_SIZE);
   const hasNext = page < totalPages - 1;
   const hasPrev = page > 0;
@@ -323,7 +385,14 @@ export default function ContactsPage() {
   const allTags = Object.values(tagsMap).sort((a, b) =>
     a.name.localeCompare(b.name)
   );
-  const hasActiveFilters = search.trim().length > 0 || selectedTagIds.length > 0;
+  const hasActiveFilters =
+    search.trim().length > 0 ||
+    selectedTagIds.length > 0 ||
+    broadcastFilter !== 'all';
+
+  const selectedContacts = contacts.filter((c) => selected.has(c.id));
+  const anySelectedBlocked = selectedContacts.some((c) => Boolean(c.opted_out_at));
+  const anySelectedAllowed = selectedContacts.some((c) => !c.opted_out_at);
 
   function toggleTagFilter(tagId: string) {
     setSelectedTagIds((prev) =>
@@ -460,6 +529,37 @@ export default function ContactsPage() {
               )}
             </PopoverContent>
           </Popover>
+
+          {/* Broadcast status segmented filter */}
+          <div className="inline-flex items-center rounded-lg border border-border bg-card p-0.5 shrink-0">
+            {(['all', 'allowed', 'blocked'] as const).map((opt) => {
+              const active = broadcastFilter === opt;
+              return (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => {
+                    setBroadcastFilter(opt);
+                    setPage(0);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    active
+                      ? opt === 'blocked'
+                        ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                        : 'bg-primary text-primary-foreground'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {opt === 'blocked' && <BellOff className="size-3.5" />}
+                  {opt === 'all'
+                    ? t('broadcastFilter.all')
+                    : opt === 'allowed'
+                      ? t('broadcastFilter.allowed')
+                      : t('broadcastFilter.blocked')}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Active tag-filter chips */}
@@ -504,7 +604,7 @@ export default function ContactsPage() {
           <p className="text-sm text-foreground">
             {t('selectedCount', { count: selected.size })}
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               variant="ghost"
               size="sm"
@@ -513,6 +613,38 @@ export default function ContactsPage() {
             >
               {t('clearSelection')}
             </Button>
+            {canEdit && anySelectedBlocked && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={bulkTogglingOptOut}
+                onClick={() => handleBulkOptOut(false)}
+                className="border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
+              >
+                {bulkTogglingOptOut ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <BellRing className="size-3.5" />
+                )}
+                {t('unblockBroadcastsAction')}
+              </Button>
+            )}
+            {canEdit && anySelectedAllowed && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={bulkTogglingOptOut}
+                onClick={() => handleBulkOptOut(true)}
+                className="border-rose-500/30 text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+              >
+                {bulkTogglingOptOut ? (
+                  <Loader2 className="size-3.5 animate-spin" />
+                ) : (
+                  <BellOff className="size-3.5" />
+                )}
+                {t('blockBroadcastsAction')}
+              </Button>
+            )}
             <GatedButton
               variant="destructive"
               size="sm"
@@ -546,6 +678,7 @@ export default function ContactsPage() {
               <TableHead className="text-muted-foreground hidden md:table-cell">{t('tableColumns.email')}</TableHead>
               <TableHead className="text-muted-foreground hidden lg:table-cell">{t('tableColumns.company')}</TableHead>
               <TableHead className="text-muted-foreground hidden md:table-cell">{t('tableColumns.tags')}</TableHead>
+              <TableHead className="text-muted-foreground">{t('tableColumns.broadcasts')}</TableHead>
               <TableHead className="text-muted-foreground hidden lg:table-cell">{t('tableColumns.createdAt')}</TableHead>
               <TableHead className="text-muted-foreground w-12" />
             </TableRow>
@@ -553,7 +686,7 @@ export default function ContactsPage() {
           <TableBody>
             {loading ? (
               <TableRow className="border-border">
-                <TableCell colSpan={8} className="text-center py-12">
+                <TableCell colSpan={9} className="text-center py-12">
                   <div className="flex flex-col items-center gap-2">
                     <Loader2 className="size-6 animate-spin text-primary" />
                     <p className="text-sm text-muted-foreground">{t('loading')}</p>
@@ -562,7 +695,7 @@ export default function ContactsPage() {
               </TableRow>
             ) : contacts.length === 0 ? (
               <TableRow className="border-border">
-                <TableCell colSpan={8} className="text-center py-12">
+                <TableCell colSpan={9} className="text-center py-12">
                   <div className="flex flex-col items-center gap-2">
                     <Users className="size-8 text-muted-foreground" />
                     <p className="text-sm text-muted-foreground">
@@ -637,10 +770,28 @@ export default function ContactsPage() {
                       )}
                     </div>
                   </TableCell>
+                  <TableCell>
+                    {contact.opted_out_at ? (
+                      <span
+                        title={t('blockedTooltip', {
+                          date: new Date(contact.opted_out_at).toLocaleDateString('pt-BR'),
+                        })}
+                        className="inline-flex items-center gap-1 rounded-full border border-rose-500/25 bg-rose-500/10 px-2 py-0.5 text-[11px] font-medium text-rose-600 dark:text-rose-400"
+                      >
+                        <BellOff className="size-3 shrink-0" />
+                        {t('statusBlocked')}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/20 bg-emerald-500/10 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="size-3 shrink-0" />
+                        {t('statusAllowed')}
+                      </span>
+                    )}
+                  </TableCell>
                   <TableCell className="text-muted-foreground text-xs hidden lg:table-cell">
-                    {new Date(contact.created_at).toLocaleDateString('en-US', {
-                      month: 'short',
-                      day: 'numeric',
+                    {new Date(contact.created_at).toLocaleDateString('pt-BR', {
+                      day: '2-digit',
+                      month: '2-digit',
                       year: 'numeric',
                     })}
                   </TableCell>
@@ -672,6 +823,31 @@ export default function ContactsPage() {
                           <Pencil className="size-4" />
                           {t('editAction')}
                         </DropdownMenuItem>
+                        {canEdit && (
+                          <DropdownMenuItem
+                            disabled={togglingOptOutId === contact.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleToggleOptOut(contact);
+                            }}
+                            className={
+                              contact.opted_out_at
+                                ? 'text-emerald-600 dark:text-emerald-400 focus:bg-emerald-500/10 focus:text-emerald-600 dark:focus:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400 focus:bg-rose-500/10 focus:text-rose-600 dark:focus:text-rose-400'
+                            }
+                          >
+                            {togglingOptOutId === contact.id ? (
+                              <Loader2 className="size-4 animate-spin" />
+                            ) : contact.opted_out_at ? (
+                              <BellRing className="size-4" />
+                            ) : (
+                              <BellOff className="size-4" />
+                            )}
+                            {contact.opted_out_at
+                              ? t('unblockBroadcastsAction')
+                              : t('blockBroadcastsAction')}
+                          </DropdownMenuItem>
+                        )}
                         <DropdownMenuSeparator className="bg-border" />
                         <DropdownMenuItem
                           variant="destructive"
