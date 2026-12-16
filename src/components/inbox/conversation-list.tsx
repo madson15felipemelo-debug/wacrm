@@ -202,7 +202,8 @@ export function ConversationList({
       const { data, error } = await supabase
         .from("conversations")
         .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
+        .order("last_message_at", { ascending: false, nullsFirst: false })
+        .order("created_at", { ascending: false });
 
       if (cancelled) return;
 
@@ -310,6 +311,17 @@ export function ConversationList({
       result = result.filter((c) => c.status === filter);
     } else {
       result = result.filter((c) => c.status !== "closed");
+    }
+
+    // Hide empty ghost threads (0 messages, no timestamp — e.g. legacy reaction-only
+    // rows) from active views unless the user is explicitly searching.
+    if (!search.trim() && filter !== "closed") {
+      result = result.filter(
+        (c) =>
+          Boolean(c.last_message_at) ||
+          Boolean(c.last_message_text) ||
+          (c.unread_count ?? 0) > 0,
+      );
     }
 
     // Contact-based filters (tags via OR logic, exact company match).

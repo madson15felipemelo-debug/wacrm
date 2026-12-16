@@ -632,6 +632,25 @@ async function processMessage(
   if (!contactOutcome) return
   const contactRecord = contactOutcome.contact
 
+  // Reactions can only attach to an already-existing message inside an existing
+  // conversation. Never create a new empty ghost conversation when a contact
+  // merely reacts with an emoji to an outbound broadcast template.
+  if (message.type === 'reaction') {
+    const { data: existingConv } = await supabaseAdmin()
+      .from('conversations')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('contact_id', contactRecord.id)
+      .order('created_at', { ascending: true })
+      .limit(1)
+      .maybeSingle()
+
+    if (existingConv?.id) {
+      await handleReaction(message, existingConv.id as string, contactRecord.id)
+    }
+    return
+  }
+
   // Find or create conversation (stamps the receiving WhatsApp channel)
   const convResult = await findOrCreateConversation(
     accountId,
@@ -642,23 +661,11 @@ async function processMessage(
   if (!convResult) return
   const conversation = convResult.conversation
 
-  // Emit conversation.created as soon as the thread is opened — BEFORE
-  // the reaction short-circuit below — so a conversation first opened by
-  // a reaction still fires the event, and a subscriber always sees the
-  // thread open before its first message.received.
   if (convResult.created) {
     await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
       conversation_id: conversation.id,
       contact_id: contactRecord.id,
     })
-  }
-
-  // Reactions short-circuit here — they aren't messages. We never insert
-  // into `messages`, never bump unread_count, never update last_message_text.
-  // Done before parseMessageContent so the media-URL fetch is skipped.
-  if (message.type === 'reaction') {
-    await handleReaction(message, conversation.id, contactRecord.id)
-    return
   }
 
   // Parse message content based on type
