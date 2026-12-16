@@ -199,13 +199,14 @@ async function resolveContactCpf(
   }
 
   const { data: audit } = await db
-    .from('cpf_validations')
-    .select('cpf_digits')
+    .from('distribution_audit_logs')
+    .select('cpf')
     .eq('contact_id', contactId)
+    .not('cpf', 'is', null)
     .order('created_at', { ascending: false })
     .limit(1);
 
-  return formatCpfCnpj((audit?.[0] as { cpf_digits?: string } | undefined)?.cpf_digits);
+  return formatCpfCnpj((audit?.[0] as { cpf?: string } | undefined)?.cpf);
 }
 
 /**
@@ -423,10 +424,12 @@ export async function pushBroadcastBatchToWebhook(
       : Promise.resolve({ data: [], error: null }),
     fetchByIdsInChunks(contactIds, (chunk, from, to) =>
       db
-        .from('cpf_validations')
-        .select('contact_id, cpf_digits, created_at')
+        .from('distribution_audit_logs')
+        .select('contact_id, cpf, created_at')
         .in('contact_id', chunk)
+        .not('cpf', 'is', null)
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .range(from, to),
     ),
   ]);
@@ -437,9 +440,9 @@ export async function pushBroadcastBatchToWebhook(
     const fmt = formatCpfCnpj(row.value);
     if (fmt) cpfByContact.set(row.contact_id, fmt);
   }
-  for (const row of (cpfAuditRes.data ?? []) as { contact_id?: string; cpf_digits?: string }[]) {
+  for (const row of (cpfAuditRes.data ?? []) as { contact_id?: string; cpf?: string }[]) {
     if (!row.contact_id || cpfByContact.has(row.contact_id)) continue;
-    const fmt = formatCpfCnpj(row.cpf_digits);
+    const fmt = formatCpfCnpj(row.cpf);
     if (fmt) cpfByContact.set(row.contact_id, fmt);
   }
 
