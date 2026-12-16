@@ -141,6 +141,18 @@ describe("matchesKeywordTrigger", () => {
     expect(matchesKeywordTrigger("support center", cfg)).toBe(true);
     expect(matchesKeywordTrigger("nope", cfg)).toBe(false);
   });
+
+  it("matches Portuguese keywords regardless of accents when case_sensitive is false", () => {
+    const cfg = { keywords: ["numero errado", "nao sou essa pessoa"] };
+    expect(
+      matchesKeywordTrigger(
+        "Acredito que você mandou mensagem para o número errado",
+        cfg,
+      ),
+    ).toBe(true);
+    expect(matchesKeywordTrigger("Não sou essa pessoa!", cfg)).toBe(true);
+    expect(matchesKeywordTrigger("Quero pagar meu boleto", cfg)).toBe(false);
+  });
 });
 
 describe("node classification helpers", () => {

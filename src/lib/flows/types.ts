@@ -173,8 +173,14 @@ export interface SetTagNodeConfig {
   next_node_key: string;
 }
 
-// Terminal nodes carry no config — they just stop the run.
-export type EndNodeConfig = Record<string, never>;
+// Terminal node — stops the run and can optionally opt the contact
+// out of future broadcasts and/or close the inbox conversation.
+export interface EndNodeConfig {
+  /** Mark contact opted_out_at (all BR phone variants) to block future broadcasts. */
+  opt_out_broadcasts?: boolean;
+  /** Close the inbox conversation (`status = 'closed'`, `unread_count = 0`). */
+  close_conversation?: boolean;
+}
 
 /**
  * Total union — every concrete node_type the v1 engine understands.

@@ -26,6 +26,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  BellOff,
+  CheckCircle2,
   Loader2,
   Paperclip,
   Plus,
@@ -205,12 +207,57 @@ export function NodeConfigForm({
         />
       );
 
-    case "end":
+    case "end": {
+      const endCfg = cfg as {
+        opt_out_broadcasts?: boolean;
+        close_conversation?: boolean;
+      };
       return (
-        <p className="text-xs text-muted-foreground">
-          {t("endNodeHelp")}
-        </p>
+        <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {t("endNodeHelp")}
+          </p>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3 transition hover:bg-muted/70">
+            <input
+              type="checkbox"
+              checked={Boolean(endCfg.opt_out_broadcasts)}
+              onChange={(e) =>
+                onUpdateConfig({ opt_out_broadcasts: e.target.checked })
+              }
+              className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                <BellOff className="h-3.5 w-3.5 text-rose-500" />
+                {t("endOptOutLabel")}
+              </span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                {t("endOptOutHint")}
+              </span>
+            </span>
+          </label>
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-border bg-muted/40 p-3 transition hover:bg-muted/70">
+            <input
+              type="checkbox"
+              checked={Boolean(endCfg.close_conversation)}
+              onChange={(e) =>
+                onUpdateConfig({ close_conversation: e.target.checked })
+              }
+              className="mt-0.5 h-4 w-4 rounded border-border accent-primary"
+            />
+            <span className="min-w-0 flex-1">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                {t("endCloseConvLabel")}
+              </span>
+              <span className="mt-0.5 block text-[11px] text-muted-foreground">
+                {t("endCloseConvHint")}
+              </span>
+            </span>
+          </label>
+        </div>
       );
+    }
   }
 }
 

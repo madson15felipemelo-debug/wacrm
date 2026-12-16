@@ -43,12 +43,14 @@ import { decideFallback, resolveFallbackPolicy } from "./fallback";
 import { isFlowRestartMessage } from "./restart";
 import { addContactTagAndDispatch } from "@/lib/contacts/tag-events";
 import { removeContactTag } from "@/lib/contacts/tag-write";
+import { setOptOut } from "@/lib/contacts/opt-out";
 import { executeDistribution } from "@/lib/distribution/distribution-engine";
 import {
   type CollectInputNodeConfig,
   type ConditionNodeConfig,
   type DispatchInboundInput,
   type DispatchInboundResult,
+  type EndNodeConfig,
   type FlowNodeRow,
   type FlowRow,
   type FlowRunRow,
@@ -91,10 +93,20 @@ export function matchReplyId(
   return null;
 }
 
+function normalizeForKeywordMatch(text: string): string {
+  return text
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /**
- * Case-insensitive contains/exact match against a list of keywords.
- * Used by the trigger evaluator. Stable enough that the v3 builder
- * UI can preview matches by passing canned strings.
+ * Case- and accent-insensitive (by default) contains/exact match
+ * against a list of keywords. Used by the trigger evaluator. Stable
+ * enough that the v3 builder UI can preview matches by passing canned
+ * strings.
  */
 export function matchesKeywordTrigger(
   text: string,
@@ -102,10 +114,11 @@ export function matchesKeywordTrigger(
 ): boolean {
   if (!text || !cfg.keywords?.length) return false;
   const matchType = cfg.match_type ?? "contains";
-  const haystack = cfg.case_sensitive ? text : text.toLowerCase();
+  const haystack = cfg.case_sensitive ? text : normalizeForKeywordMatch(text);
   for (const raw of cfg.keywords) {
     if (!raw) continue;
-    const needle = cfg.case_sensitive ? raw : raw.toLowerCase();
+    const needle = cfg.case_sensitive ? raw : normalizeForKeywordMatch(raw);
+    if (!needle) continue;
     if (matchType === "exact" ? haystack === needle : haystack.includes(needle)) {
       return true;
     }
@@ -795,7 +808,74 @@ async function advanceFromNodeKey(
       return { outcome: "handed_off" };
     }
     if (node.node_type === "end") {
-      await logEvent(db, run.id, "completed", node.node_key);
+      const cfg = (node.config ?? {}) as unknown as EndNodeConfig;
+      let optedOut = false;
+      let closedConversation = false;
+
+      if (cfg.opt_out_broadcasts && run.contact_id) {
+        try {
+          const { data: contactRow } = await db
+            .from("contacts")
+            .select("phone")
+            .eq("id", run.contact_id)
+            .eq("account_id", run.account_id)
+            .maybeSingle();
+          const phone = (contactRow as { phone?: string } | null)?.phone;
+          if (phone) {
+            const { error: optErr } = await setOptOut(
+              db,
+              run.account_id,
+              phone,
+              true,
+            );
+            if (optErr) {
+              await logEvent(db, run.id, "error", node.node_key, {
+                reason: "opt_out_failed",
+                detail: optErr.message,
+              });
+            } else {
+              optedOut = true;
+            }
+          }
+        } catch (err) {
+          await logEvent(db, run.id, "error", node.node_key, {
+            reason: "opt_out_failed",
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      if (cfg.close_conversation && run.conversation_id) {
+        try {
+          const { error: closeErr } = await db
+            .from("conversations")
+            .update({
+              status: "closed",
+              unread_count: 0,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", run.conversation_id)
+            .eq("account_id", run.account_id);
+          if (closeErr) {
+            await logEvent(db, run.id, "error", node.node_key, {
+              reason: "close_conversation_failed",
+              detail: closeErr.message,
+            });
+          } else {
+            closedConversation = true;
+          }
+        } catch (err) {
+          await logEvent(db, run.id, "error", node.node_key, {
+            reason: "close_conversation_failed",
+            detail: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+
+      await logEvent(db, run.id, "completed", node.node_key, {
+        ...(optedOut ? { opt_out_broadcasts: true } : {}),
+        ...(closedConversation ? { close_conversation: true } : {}),
+      });
       await endRun(db, run.id, "completed", "end_node");
       return { outcome: "completed" };
     }

@@ -312,8 +312,13 @@ export function summarizeNode(
   const cfg = node.config;
   switch (node.node_type) {
     case 'start':
-    case 'end':
       return null;
+    case 'end': {
+      const parts: string[] = [];
+      if (cfg.opt_out_broadcasts) parts.push('Bloqueia disparos');
+      if (cfg.close_conversation) parts.push('Encerra conversa');
+      return parts.length > 0 ? parts.join(' · ') : null;
+    }
     case 'send_message': {
       const text = typeof cfg.text === 'string' ? cfg.text : '';
       return text.length > 0 ? truncate(text) : null;
