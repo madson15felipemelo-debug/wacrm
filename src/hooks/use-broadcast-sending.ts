@@ -52,6 +52,8 @@ interface BroadcastPayload {
   headerMediaUrl?: string;
   /** WhatsApp number/BM channel selected for this dispatch (Migration 048). */
   whatsappConfigId?: string | null;
+  /** Optional webhook endpoint to stream analytical events for THIS broadcast only (Migration 049). */
+  webhookEndpointId?: string | null;
 }
 
 interface UseBroadcastSendingReturn {
@@ -405,6 +407,7 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
             storagePath: uploaded.path,
             whatsappConfigId:
               payload.whatsappConfigId ?? payload.template.whatsapp_config_id ?? null,
+            webhookEndpointId: payload.webhookEndpointId ?? null,
           }),
         });
         const data = await res.json().catch(() => ({}));
@@ -429,32 +432,50 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       setProgress(10);
       const effectiveConfigId =
         payload.whatsappConfigId ?? payload.template.whatsapp_config_id ?? null;
-      const { data: broadcast, error: broadcastError } = await supabase
+      const baseInsertPayload = {
+        user_id: user.id,
+        account_id: accountId,
+        ...(effectiveConfigId ? { whatsapp_config_id: effectiveConfigId } : {}),
+        name: payload.name,
+        template_name: payload.template.name,
+        template_language: payload.template.language ?? 'en_US',
+        template_variables: payload.variables,
+        audience_filter: {
+          type: payload.audience.type,
+          tagIds: payload.audience.tagIds,
+          customField: payload.audience.customField,
+          excludeTagIds: payload.audience.excludeTagIds,
+        },
+        status: 'sending',
+        total_recipients: contacts.length,
+        sent_count: 0,
+        delivered_count: 0,
+        read_count: 0,
+        replied_count: 0,
+        failed_count: 0,
+      };
+      const insertPayload: Record<string, unknown> = payload.webhookEndpointId
+        ? { ...baseInsertPayload, webhook_endpoint_id: payload.webhookEndpointId }
+        : baseInsertPayload;
+
+      let broadcastRes = await supabase
         .from('broadcasts')
-        .insert({
-          user_id: user.id,
-          account_id: accountId,
-          ...(effectiveConfigId ? { whatsapp_config_id: effectiveConfigId } : {}),
-          name: payload.name,
-          template_name: payload.template.name,
-          template_language: payload.template.language ?? 'en_US',
-          template_variables: payload.variables,
-          audience_filter: {
-            type: payload.audience.type,
-            tagIds: payload.audience.tagIds,
-            customField: payload.audience.customField,
-            excludeTagIds: payload.audience.excludeTagIds,
-          },
-          status: 'sending',
-          total_recipients: contacts.length,
-          sent_count: 0,
-          delivered_count: 0,
-          read_count: 0,
-          replied_count: 0,
-          failed_count: 0,
-        })
+        .insert(insertPayload)
         .select()
         .single();
+
+      if (
+        broadcastRes.error &&
+        payload.webhookEndpointId &&
+        /webhook_endpoint_id/i.test(broadcastRes.error.message)
+      ) {
+        broadcastRes = await supabase
+          .from('broadcasts')
+          .insert(baseInsertPayload)
+          .select()
+          .single();
+      }
+      const { data: broadcast, error: broadcastError } = broadcastRes;
 
       if (broadcastError || !broadcast) {
         throw new Error(

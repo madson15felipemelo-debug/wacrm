@@ -1,5 +1,6 @@
-import { NextResponse } from 'next/server'
+import { NextResponse, after } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
+import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
@@ -7,6 +8,7 @@ import {
   buildTrackingButtonParams,
   type SendTimeParams,
 } from '@/lib/whatsapp/template-send-builder'
+import { dispatchBroadcastAnalyticalEvent } from '@/lib/webhooks/broadcast-analytics'
 import { isMessageTemplate } from '@/lib/whatsapp/template-row-guard'
 import { findOptedOutPhones, OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
 import {
@@ -276,6 +278,18 @@ export async function POST(request: Request) {
           whatsapp_message_id: sentMessageId,
         })
         sentCount++
+        if (recipient.recipientId) {
+          const rid = recipient.recipientId
+          const mid = sentMessageId
+          after(async () => {
+            await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+              recipientId: rid,
+              event: 'broadcast.sent',
+              statusOverride: 'sent',
+              messageIdOverride: mid,
+            })
+          })
+        }
       } else {
         console.error(
           `Failed to send broadcast to ${recipient.phone}:`,
@@ -287,6 +301,18 @@ export async function POST(request: Request) {
           error: lastError || 'Unknown error',
         })
         failedCount++
+        if (recipient.recipientId) {
+          const rid = recipient.recipientId
+          const errText = lastError || 'Unknown error'
+          after(async () => {
+            await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+              recipientId: rid,
+              event: 'broadcast.failed',
+              statusOverride: 'failed',
+              errorOverride: errText,
+            })
+          })
+        }
       }
     }
 

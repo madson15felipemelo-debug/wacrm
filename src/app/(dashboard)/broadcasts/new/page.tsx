@@ -16,6 +16,7 @@ import {
   formatChannelName,
   type WhatsAppChannelSummary,
 } from '@/lib/whatsapp/resolve-config';
+import type { ApiWebhookEndpoint } from '@/lib/webhooks/endpoints';
 import { cn } from '@/lib/utils';
 import { Building2, Check, Phone } from 'lucide-react';
 import { useTranslations } from 'next-intl';
@@ -36,6 +37,8 @@ export default function NewBroadcastPage() {
   const [currentStep, setCurrentStep] = useState(0);
   const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [webhooks, setWebhooks] = useState<ApiWebhookEndpoint[]>([]);
+  const [selectedWebhookId, setSelectedWebhookId] = useState<string | null>(null);
   const [template, setTemplate] = useState<MessageTemplate | null>(null);
 
   useEffect(() => {
@@ -47,6 +50,17 @@ export default function NewBroadcastPage() {
           : [];
         setChannels(list);
         if (list[0]) setSelectedChannelId(list[0].id);
+      })
+      .catch(() => {});
+
+    fetch('/api/account/webhooks', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.webhooks)) {
+          setWebhooks(
+            (data.webhooks as ApiWebhookEndpoint[]).filter((wh) => wh.is_active),
+          );
+        }
       })
       .catch(() => {});
   }, []);
@@ -76,6 +90,7 @@ export default function NewBroadcastPage() {
         name,
         template,
         whatsappConfigId: selectedChannelId ?? template.whatsapp_config_id ?? null,
+        webhookEndpointId: selectedWebhookId,
         audience: {
           type: audience.type,
           tagIds: audience.tagIds,
@@ -332,6 +347,9 @@ export default function NewBroadcastPage() {
               onNameChange={setName}
               template={template}
               audience={audience}
+              webhooks={webhooks}
+              selectedWebhookId={selectedWebhookId}
+              onWebhookChange={setSelectedWebhookId}
               onSend={handleSend}
               onSaveDraft={handleSaveDraft}
               onBack={() => setCurrentStep(2)}

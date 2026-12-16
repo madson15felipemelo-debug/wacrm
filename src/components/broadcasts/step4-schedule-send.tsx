@@ -14,9 +14,10 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog';
-import { ArrowLeft, Send, Loader2, Users, Save } from 'lucide-react';
+import { ArrowLeft, Send, Loader2, Users, Save, Webhook, ShieldCheck } from 'lucide-react';
 import { useTranslations } from 'next-intl';
 import { IphoneWhatsappPreview } from '@/components/broadcasts/iphone-whatsapp-preview';
+import type { ApiWebhookEndpoint } from '@/lib/webhooks/endpoints';
 
 interface AudienceConfig {
   type: string;
@@ -29,6 +30,9 @@ interface Step4Props {
   onNameChange: (name: string) => void;
   template: MessageTemplate;
   audience: AudienceConfig;
+  webhooks?: ApiWebhookEndpoint[];
+  selectedWebhookId?: string | null;
+  onWebhookChange?: (webhookId: string | null) => void;
   onSend: () => void;
   onSaveDraft?: () => void;
   onBack: () => void;
@@ -41,6 +45,9 @@ export function Step4ScheduleSend({
   onNameChange,
   template,
   audience,
+  webhooks = [],
+  selectedWebhookId = null,
+  onWebhookChange,
   onSend,
   onSaveDraft,
   onBack,
@@ -146,6 +153,46 @@ export function Step4ScheduleSend({
               </div>
             </div>
           </div>
+
+          {/* Selective Webhook Sharing (Opt-in per broadcast — zero cross-client leak) */}
+          {webhooks.length > 0 && onWebhookChange && (
+            <div className="rounded-xl border border-border bg-card/50 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="broadcast-webhook-select"
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-foreground"
+                >
+                  <Webhook className="h-4 w-4 text-primary" />
+                  Compartilhar Analítico via Webhook (Opcional)
+                </label>
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                  <ShieldCheck className="h-3 w-3" />
+                  Seletivo por campanha
+                </span>
+              </div>
+              <select
+                id="broadcast-webhook-select"
+                value={selectedWebhookId ?? ''}
+                onChange={(e) => onWebhookChange(e.target.value || null)}
+                disabled={isProcessing}
+                className="h-9 w-full rounded-md border border-border bg-background px-3 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+              >
+                <option value="">
+                  Não compartilhar com nenhum webhook (padrão — isolado)
+                </option>
+                {webhooks.map((wh) => (
+                  <option key={wh.id} value={wh.id}>
+                    {wh.name || wh.url}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {selectedWebhookId
+                  ? 'Somente este disparo enviará os eventos analíticos (envio, entrega, leitura, clique, resposta e CPF) para o webhook selecionado. Outras campanhas continuam isoladas.'
+                  : 'Nenhum dado deste disparo será enviado para webhooks externos.'}
+              </p>
+            </div>
+          )}
 
           {/* Processing overlay */}
           {isProcessing && (

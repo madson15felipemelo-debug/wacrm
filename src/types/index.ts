@@ -433,6 +433,8 @@ export interface Broadcast {
   user_id: string;
   /** WhatsApp number/BM channel that dispatched this broadcast (Migration 048). */
   whatsapp_config_id?: string | null;
+  /** Optional outbound webhook that receives analytical events for this broadcast ONLY (Migration 049). */
+  webhook_endpoint_id?: string | null;
   name: string;
   template_name: string;
   template_language: string;

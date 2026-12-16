@@ -33,10 +33,120 @@ export const DELIVERY_TIMEOUT_MS = 5000;
 /** Auto-disable an endpoint after this many consecutive failures. */
 export const MAX_CONSECUTIVE_FAILURES = 15;
 
-interface EndpointRow {
+export interface DeliverableEndpointRow {
   id: string;
   url: string;
   secret: string;
+}
+
+export interface DeliveryAttemptResult {
+  ok: boolean;
+  statusCode: number | null;
+  responsePreview: string | null;
+  error: string | null;
+}
+
+/**
+ * Deliver a single event payload directly to one explicit endpoint row.
+ * Returns status details (useful for Test Webhook & manual batch sync)
+ * while still recording success/failure counters identically to `dispatchWebhookEvent`.
+ * Never throws.
+ */
+export async function deliverToSpecificEndpoint(
+  db: SupabaseClient,
+  row: DeliverableEndpointRow,
+  accountId: string,
+  event: WebhookEvent,
+  data: unknown,
+  options?: { recordMetrics?: boolean }
+): Promise<DeliveryAttemptResult> {
+  const recordMetrics = options?.recordMetrics ?? true;
+
+  if (!(await isDeliverableUrl(row.url))) {
+    console.warn('[webhooks] refusing non-public delivery target for', row.id);
+    if (recordMetrics) await recordFailure(db, row);
+    return {
+      ok: false,
+      statusCode: null,
+      responsePreview: null,
+      error: 'URL recusada pela proteção SSRF (precisa ser um host HTTPS público).',
+    };
+  }
+
+  let secret: string;
+  try {
+    secret = decrypt(row.secret);
+  } catch (err) {
+    console.error('[webhooks] secret decrypt failed for', row.id, err);
+    if (recordMetrics) await recordFailure(db, row);
+    return {
+      ok: false,
+      statusCode: null,
+      responsePreview: null,
+      error: 'Falha ao descriptografar secret do webhook.',
+    };
+  }
+
+  const payload = JSON.stringify({
+    id: randomUUID(),
+    event,
+    occurred_at: new Date().toISOString(),
+    account_id: accountId,
+    data,
+  });
+  const tsSeconds = Math.floor(Date.now() / 1000);
+
+  try {
+    const res = await fetch(row.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Wacrm-Event': event,
+        'X-Wacrm-Webhook-Id': row.id,
+        'X-Wacrm-Signature': buildSignatureHeader(payload, secret, tsSeconds),
+      },
+      body: payload,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+    });
+
+    const text = await res.text().catch(() => '');
+    const preview = text ? text.slice(0, 240) : null;
+
+    if (!res.ok) {
+      if (recordMetrics) await recordFailure(db, row);
+      return {
+        ok: false,
+        statusCode: res.status,
+        responsePreview: preview,
+        error: `Endpoint respondeu HTTP ${res.status}`,
+      };
+    }
+
+    if (recordMetrics) {
+      await db
+        .from('webhook_endpoints')
+        .update({ failure_count: 0, last_delivery_at: new Date().toISOString() })
+        .eq('id', row.id);
+    }
+
+    return {
+      ok: true,
+      statusCode: res.status,
+      responsePreview: preview,
+      error: null,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.warn(`[webhooks] delivery to ${row.id} failed:`, message);
+    if (recordMetrics) await recordFailure(db, row);
+    return {
+      ok: false,
+      statusCode: null,
+      responsePreview: null,
+      error: message,
+    };
+  }
 }
 
 /**
@@ -73,7 +183,7 @@ export async function dispatchWebhookEvent(
     const tsSeconds = Math.floor(Date.now() / 1000);
 
     await Promise.allSettled(
-      (rows as EndpointRow[]).map((row) =>
+      (rows as DeliverableEndpointRow[]).map((row) =>
         deliverOne(db, row, event, payload, tsSeconds)
       )
     );
@@ -85,7 +195,7 @@ export async function dispatchWebhookEvent(
 
 async function deliverOne(
   db: SupabaseClient,
-  row: EndpointRow,
+  row: DeliverableEndpointRow,
   event: WebhookEvent,
   payload: string,
   tsSeconds: number
@@ -142,7 +252,10 @@ async function deliverOne(
   }
 }
 
-async function recordFailure(db: SupabaseClient, row: EndpointRow): Promise<void> {
+async function recordFailure(
+  db: SupabaseClient,
+  row: DeliverableEndpointRow
+): Promise<void> {
   // Atomic increment (+ auto-disable at the threshold) via a SQL
   // function — a read-modify-write here would lose increments when two
   // deliveries to the same endpoint run concurrently (e.g.

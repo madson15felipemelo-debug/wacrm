@@ -18,10 +18,17 @@ export const WEBHOOK_SECRET_PREFIX = 'whsec_';
 export const WEBHOOK_PUBLIC_COLUMNS =
   'id, url, events, is_active, last_delivery_at, failure_count, created_at';
 
+export const WEBHOOK_MANAGEMENT_COLUMNS =
+  'id, name, url, events, broadcast_scope, is_active, last_delivery_at, failure_count, created_at';
+
+export type WebhookBroadcastScope = 'selected' | 'all';
+
 export interface ApiWebhookEndpoint {
   id: string;
+  name?: string | null;
   url: string;
   events: string[];
+  broadcast_scope?: WebhookBroadcastScope;
   is_active: boolean;
   last_delivery_at: string | null;
   failure_count: number;
@@ -33,11 +40,11 @@ export function generateWebhookSecret(): string {
   return `${WEBHOOK_SECRET_PREFIX}${randomBytes(32).toString('base64url')}`;
 }
 
-/** Project a `WEBHOOK_PUBLIC_COLUMNS` row into the API shape. */
+/** Project a `WEBHOOK_PUBLIC_COLUMNS` / `WEBHOOK_MANAGEMENT_COLUMNS` row into the API shape. */
 export function serializeWebhookEndpoint(
   row: Record<string, unknown>
 ): ApiWebhookEndpoint {
-  return {
+  const base: ApiWebhookEndpoint = {
     id: row.id as string,
     url: row.url as string,
     events: (row.events as string[] | null) ?? [],
@@ -46,6 +53,14 @@ export function serializeWebhookEndpoint(
     failure_count: (row.failure_count as number | null) ?? 0,
     created_at: row.created_at as string,
   };
+  if ('name' in row) {
+    base.name = (row.name as string | null) ?? null;
+  }
+  if ('broadcast_scope' in row) {
+    base.broadcast_scope =
+      row.broadcast_scope === 'all' ? 'all' : 'selected';
+  }
+  return base;
 }
 
 /**

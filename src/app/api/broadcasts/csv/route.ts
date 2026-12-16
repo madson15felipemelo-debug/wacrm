@@ -65,6 +65,10 @@ export async function POST(request: Request) {
       typeof body?.whatsappConfigId === 'string' && body.whatsappConfigId
         ? body.whatsappConfigId
         : null
+    const rawWebhookEndpointId =
+      typeof body?.webhookEndpointId === 'string' && body.webhookEndpointId.trim()
+        ? body.webhookEndpointId.trim()
+        : null
 
     if (!templateName) {
       return NextResponse.json({ error: 'Escolha um modelo.' }, { status: 400 })
@@ -319,27 +323,60 @@ export async function POST(request: Request) {
       return true
     })
 
-    const { data: broadcast, error: broadcastError } = await admin
+    let validWebhookEndpointId: string | null = null
+    if (rawWebhookEndpointId) {
+      const { data: epRow } = await admin
+        .from('webhook_endpoints')
+        .select('id')
+        .eq('id', rawWebhookEndpointId)
+        .eq('account_id', accountId)
+        .maybeSingle()
+      if (epRow?.id) {
+        validWebhookEndpointId = epRow.id as string
+      }
+    }
+
+    const baseBroadcastPayload = {
+      account_id: accountId,
+      user_id: user.id,
+      whatsapp_config_id: config.id,
+      name: name || `CSV broadcast (${templateName})`,
+      template_name: templateName,
+      template_language: templateLanguage,
+      status: 'sending',
+      total_recipients: uniqueRows.length,
+      audience_filter: {
+        type: 'csv',
+        storagePath,
+        invalidCount: parsed.invalidCount,
+        duplicateCount: parsed.duplicateCount,
+        optedOutCount: optedOut.size,
+      },
+    }
+
+    const insertPayload: Record<string, unknown> = validWebhookEndpointId
+      ? { ...baseBroadcastPayload, webhook_endpoint_id: validWebhookEndpointId }
+      : baseBroadcastPayload
+
+    let broadcastRes = await admin
       .from('broadcasts')
-      .insert({
-        account_id: accountId,
-        user_id: user.id,
-        whatsapp_config_id: config.id,
-        name: name || `CSV broadcast (${templateName})`,
-        template_name: templateName,
-        template_language: templateLanguage,
-        status: 'sending',
-        total_recipients: uniqueRows.length,
-        audience_filter: {
-          type: 'csv',
-          storagePath,
-          invalidCount: parsed.invalidCount,
-          duplicateCount: parsed.duplicateCount,
-          optedOutCount: optedOut.size,
-        },
-      })
+      .insert(insertPayload)
       .select('id')
       .single()
+
+    if (
+      broadcastRes.error &&
+      validWebhookEndpointId &&
+      /webhook_endpoint_id/i.test(broadcastRes.error.message)
+    ) {
+      broadcastRes = await admin
+        .from('broadcasts')
+        .insert(baseBroadcastPayload)
+        .select('id')
+        .single()
+    }
+
+    const { data: broadcast, error: broadcastError } = broadcastRes
     if (broadcastError || !broadcast) throw broadcastError ?? new Error('broadcast insert failed')
 
     const recipients = uniqueRows.map((row) => {

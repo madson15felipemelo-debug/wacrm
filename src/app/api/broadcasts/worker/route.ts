@@ -4,6 +4,7 @@ import { createClient } from '@/lib/supabase/server'
 import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder'
+import { dispatchBroadcastAnalyticalEvent } from '@/lib/webhooks/broadcast-analytics'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import { OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
@@ -258,9 +259,21 @@ async function sendOne(
 
   if (messageId) {
     await markRecipient(admin, row.id, 'sent', messageId, null)
+    await dispatchBroadcastAnalyticalEvent(admin, {
+      recipientId: row.id,
+      event: 'broadcast.sent',
+      statusOverride: 'sent',
+      messageIdOverride: messageId,
+    })
     return true
   }
   await markRecipient(admin, row.id, 'failed', null, lastError)
+  await dispatchBroadcastAnalyticalEvent(admin, {
+    recipientId: row.id,
+    event: 'broadcast.failed',
+    statusOverride: 'failed',
+    errorOverride: lastError,
+  })
   return false
 }
 

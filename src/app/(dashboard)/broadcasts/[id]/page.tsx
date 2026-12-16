@@ -33,8 +33,11 @@ import {
   Download,
   ChevronDown,
   Trash2,
+  Webhook,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import type { ApiWebhookEndpoint } from '@/lib/webhooks/endpoints';
 import {
   getBroadcastStatus,
   getRecipientStatus,
@@ -159,6 +162,22 @@ export default function BroadcastDetailPage() {
   );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [webhooks, setWebhooks] = useState<ApiWebhookEndpoint[]>([]);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [pushingWebhook, setPushingWebhook] = useState(false);
+
+  useEffect(() => {
+    fetch('/api/account/webhooks', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.webhooks)) {
+          setWebhooks(
+            (data.webhooks as ApiWebhookEndpoint[]).filter((wh) => wh.is_active),
+          );
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     async function fetchData() {
@@ -273,6 +292,68 @@ export default function BroadcastDetailPage() {
     const csv = toCsv([header, ...rows]);
     const safeName = broadcast.name.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase();
     downloadBlob(`broadcast-${safeName}-${broadcastId.slice(0, 8)}.csv`, csv);
+  }
+
+  async function handleWebhookChange(nextEndpointId: string | null) {
+    if (!broadcast) return;
+    setSavingWebhook(true);
+    try {
+      const res = await fetch(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/webhook`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhook_endpoint_id: nextEndpointId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Falha ao vincular webhook.');
+        return;
+      }
+      setBroadcast((prev) =>
+        prev ? { ...prev, webhook_endpoint_id: nextEndpointId } : prev,
+      );
+      toast.success(
+        nextEndpointId
+          ? 'Webhook vinculado! Novos eventos deste disparo serão compartilhados.'
+          : 'Webhook desvinculado deste disparo.',
+      );
+    } catch {
+      toast.error('Erro ao atualizar vínculo do webhook.');
+    } finally {
+      setSavingWebhook(false);
+    }
+  }
+
+  async function handlePushBatchToWebhook() {
+    if (!broadcast?.webhook_endpoint_id) {
+      toast.error('Selecione primeiro um webhook para este disparo.');
+      return;
+    }
+    setPushingWebhook(true);
+    try {
+      const res = await fetch(`/api/broadcasts/${encodeURIComponent(broadcast.id)}/webhook`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhook_endpoint_id: broadcast.webhook_endpoint_id }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Falha ao enviar lote para o webhook.');
+        return;
+      }
+      if (data.failed > 0) {
+        toast.warning(
+          `Lote processado: ${data.delivered}/${data.total} enviados (${data.failed} falharam${data.lastError ? `: ${data.lastError}` : ''}).`,
+        );
+      } else {
+        toast.success(
+          `Lote enviado com sucesso! ${data.delivered}/${data.total} registros analíticos entregues ao webhook.`,
+        );
+      }
+    } catch {
+      toast.error('Erro de rede ao enviar lote para o webhook.');
+    } finally {
+      setPushingWebhook(false);
+    }
   }
 
   async function handleDelete() {
@@ -398,6 +479,55 @@ export default function BroadcastDetailPage() {
           </Button>
         )}
       </div>
+
+      {/* Per-broadcast selective Webhook control + On-demand Batch Push */}
+      {webhooks.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-3.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Webhook className="h-4 w-4 text-primary" />
+              <span>Webhook Analítico deste Disparo:</span>
+            </div>
+            <select
+              aria-label="Webhook vinculado a este disparo"
+              value={broadcast.webhook_endpoint_id ?? ''}
+              disabled={savingWebhook || pushingWebhook}
+              onChange={(e) => void handleWebhookChange(e.target.value || null)}
+              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-medium text-foreground focus:outline-none focus:ring-1 focus:ring-primary cursor-pointer"
+            >
+              <option value="">Não compartilhado (isolado)</option>
+              {webhooks.map((wh) => (
+                <option key={wh.id} value={wh.id}>
+                  {wh.name || wh.url}
+                </option>
+              ))}
+            </select>
+            {broadcast.webhook_endpoint_id && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500">
+                <ShieldCheck className="h-3 w-3" />
+                Tempo real ativo apenas nesta campanha
+              </span>
+            )}
+          </div>
+
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={!broadcast.webhook_endpoint_id || pushingWebhook || savingWebhook}
+            onClick={() => void handlePushBatchToWebhook()}
+            className="h-8 gap-1.5 text-xs cursor-pointer"
+            title="Enviar ou reenviar todos os registros analíticos deste disparo para o webhook selecionado"
+          >
+            {pushingWebhook ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Send className="h-3.5 w-3.5 text-primary" />
+            )}
+            {pushingWebhook ? 'Enviando lote...' : 'Enviar Lote para Webhook'}
+          </Button>
+        </div>
+      )}
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">

@@ -16,6 +16,10 @@ import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
+  dispatchBroadcastAnalyticalEvent,
+  mapBroadcastStatusToWebhookEvent,
+} from '@/lib/webhooks/broadcast-analytics'
+import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
@@ -425,6 +429,19 @@ async function handleStatusUpdate(status: {
 
     if (recUpdateErr) {
       console.error('Error updating broadcast recipient status:', recUpdateErr)
+    } else {
+      const broadcastEvent = mapBroadcastStatusToWebhookEvent(status.status)
+      if (broadcastEvent) {
+        await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+          recipientId: recipient.id as string,
+          event: broadcastEvent,
+          statusOverride: status.status,
+          errorOverride:
+            status.status === 'failed'
+              ? describeMetaStatusError(status.errors)
+              : undefined,
+        })
+      }
     }
   }
 
@@ -465,7 +482,11 @@ async function handleStatusUpdate(status: {
  * Runs on a best-effort basis — failures here must not break the
  * main inbound-message flow, so errors are swallowed with a log.
  */
-async function flagBroadcastReplyIfAny(accountId: string, contactId: string) {
+async function flagBroadcastReplyIfAny(
+  accountId: string,
+  contactId: string,
+  replyText?: string | null,
+) {
   try {
     // Most recent outbound broadcast in this account that hasn't
     // been replied to yet. Account-scoped so a shared inbox reply
@@ -490,6 +511,13 @@ async function flagBroadcastReplyIfAny(accountId: string, contactId: string) {
 
     if (updErr) {
       console.error('Error marking broadcast recipient replied:', updErr)
+    } else {
+      await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+        recipientId: row.id as string,
+        event: 'broadcast.replied',
+        statusOverride: 'replied',
+        firstReplyTextOverride: replyText ?? null,
+      })
     }
   } catch (err) {
     console.error('flagBroadcastReplyIfAny failed:', err)
@@ -736,7 +764,7 @@ async function processMessage(
   // If this contact was a recent broadcast recipient, flag the reply
   // so the broadcast's `replied_count` advances (via the aggregate
   // trigger installed in migration 003).
-  await flagBroadcastReplyIfAny(accountId, contactRecord.id)
+  await flagBroadcastReplyIfAny(accountId, contactRecord.id, contentText)
 
   // Broadcast opt-out: ONLY a tap on one of the account's opt-out
   // buttons (default "Não quero receber" / "Cancelar envio", editable in

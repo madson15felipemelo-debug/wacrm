@@ -1,5 +1,6 @@
 import { NextResponse, after } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { dispatchBroadcastAnalyticalEvent } from '@/lib/webhooks/broadcast-analytics'
 
 /**
  * Public redirect route (`/r/wa/[phone]`) used when a WhatsApp Message Template
@@ -41,23 +42,29 @@ async function recordRecipientClick(recipientId: string): Promise<void> {
     const { error: rpcError } = await admin.rpc('record_broadcast_recipient_click', {
       p_recipient_id: recipientId,
     })
-    if (!rpcError) return
+    if (rpcError) {
+      // Fallback if migration added columns without the RPC function
+      const { data: existing } = await admin
+        .from('broadcast_recipients')
+        .select('clicked_at, click_count')
+        .eq('id', recipientId)
+        .maybeSingle()
 
-    // Fallback if migration added columns without the RPC function
-    const { data: existing } = await admin
-      .from('broadcast_recipients')
-      .select('clicked_at, click_count')
-      .eq('id', recipientId)
-      .maybeSingle()
+      if (existing) {
+        await admin
+          .from('broadcast_recipients')
+          .update({
+            clicked_at: existing.clicked_at ?? new Date().toISOString(),
+            click_count: Number(existing.click_count ?? 0) + 1,
+          })
+          .eq('id', recipientId)
+      }
+    }
 
-    if (!existing) return
-    await admin
-      .from('broadcast_recipients')
-      .update({
-        clicked_at: existing.clicked_at ?? new Date().toISOString(),
-        click_count: Number(existing.click_count ?? 0) + 1,
-      })
-      .eq('id', recipientId)
+    await dispatchBroadcastAnalyticalEvent(admin, {
+      recipientId,
+      event: 'broadcast.clicked',
+    })
   } catch {
     // Non-blocking: never break or delay the WhatsApp redirect
   }
