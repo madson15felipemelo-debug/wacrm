@@ -367,6 +367,32 @@ function isValidStatusTransition(current: string, incoming: string): boolean {
   return ii > ci
 }
 
+// Lightweight 60s in-memory cache per account for whether any active webhook
+// endpoint subscribes to ALL broadcasts (`broadcast_scope = 'all'`). Eliminates
+// ~30,000 redundant DB queries per 10k broadcast when campaigns don't use a webhook.
+const ALL_SCOPE_WEBHOOK_TTL_MS = 60_000
+const allScopeBroadcastWebhookCache = new Map<string, { value: boolean; expiresAt: number }>()
+
+async function hasAllScopeBroadcastWebhook(accountId: string): Promise<boolean> {
+  const cached = allScopeBroadcastWebhookCache.get(accountId)
+  const now = Date.now()
+  if (cached && cached.expiresAt > now) return cached.value
+  try {
+    const { data, error } = await supabaseAdmin()
+      .from('webhook_endpoints')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+      .eq('broadcast_scope', 'all')
+      .limit(1)
+    const value = !error && Array.isArray(data) && data.length > 0
+    allScopeBroadcastWebhookCache.set(accountId, { value, expiresAt: now + ALL_SCOPE_WEBHOOK_TTL_MS })
+    return value
+  } catch {
+    return false
+  }
+}
+
 async function handleStatusUpdate(status: {
   id: string
   status: string
@@ -374,33 +400,27 @@ async function handleStatusUpdate(status: {
   recipient_id: string
   errors?: MetaStatusError[]
 }) {
-  // 1) Mirror onto messages (legacy behavior) — Meta's status values
-  //    already match the CHECK constraint on messages.status. No
-  //    `.select()`: message_id is NOT unique (migration 009 — Meta ids
-  //    repeat across numbers), so this updates 0..N rows and must not
-  //    assume a single row.
-  const { error: msgErr } = await supabaseAdmin()
+  // 1) Mirror onto messages AND return the updated row's conversation_id in one
+  //    round-trip so broadcast-only status receipts (99% of volume during mass
+  //    sends) skip step 3's extra SELECT + webhook lookup completely!
+  const { data: updatedMsgs, error: msgErr } = await supabaseAdmin()
     .from('messages')
     .update({ status: status.status })
     .eq('message_id', status.id)
+    .select('conversation_id, conversations(account_id)')
 
   if (msgErr) {
     console.error('Error updating message status:', msgErr)
   }
 
-  // Webhook fan-out for this status change happens at the END of this
-  // handler (after the broadcast mirror below), so a slow subscriber
-  // endpoint can't delay the broadcast_recipients update.
-
   // 2) Mirror onto broadcast_recipients via whatsapp_message_id
-  //    (added in migration 003). The aggregate trigger on
-  //    broadcast_recipients re-derives the parent broadcast's
-  //    sent/delivered/read/failed counts automatically.
+  //    (added in migration 003). Also fetch broadcast's webhook_endpoint_id in
+  //    the SAME query so campaigns without an analytical webhook skip extra DB reads.
   const tsIso = new Date(parseInt(status.timestamp) * 1000).toISOString()
 
   const { data: recipient, error: recFetchErr } = await supabaseAdmin()
     .from('broadcast_recipients')
-    .select('id, status')
+    .select('id, status, broadcast:broadcasts(account_id, webhook_endpoint_id)')
     .eq('whatsapp_message_id', status.id)
     .maybeSingle()
 
@@ -432,32 +452,40 @@ async function handleStatusUpdate(status: {
     } else {
       const broadcastEvent = mapBroadcastStatusToWebhookEvent(status.status)
       if (broadcastEvent) {
-        await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
-          recipientId: recipient.id as string,
-          event: broadcastEvent,
-          statusOverride: status.status,
-          errorOverride:
-            status.status === 'failed'
-              ? describeMetaStatusError(status.errors)
-              : undefined,
-        })
+        const bMeta = (Array.isArray(recipient.broadcast)
+          ? recipient.broadcast[0]
+          : recipient.broadcast) as
+          | { account_id?: string | null; webhook_endpoint_id?: string | null }
+          | null
+          | undefined
+        const shouldEmit =
+          Boolean(bMeta?.webhook_endpoint_id) ||
+          (bMeta?.account_id ? await hasAllScopeBroadcastWebhook(bMeta.account_id) : false)
+
+        if (shouldEmit) {
+          await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+            recipientId: recipient.id as string,
+            event: broadcastEvent,
+            statusOverride: status.status,
+            errorOverride:
+              status.status === 'failed'
+                ? describeMetaStatusError(status.errors)
+                : undefined,
+          })
+        }
       }
     }
   }
 
-  // 3) Webhook fan-out for messages we store (inbox / API sends).
-  //    Runs last so a slow subscriber can't delay the mirrors above.
-  //    Bounded to one row (message_id isn't unique) purely to resolve
-  //    the owning account for delivery.
-  const { data: msgRow } = await supabaseAdmin()
-    .from('messages')
-    .select('conversation_id, conversations(account_id)')
-    .eq('message_id', status.id)
-    .limit(1)
-    .maybeSingle()
-
-  if (msgRow) {
-    const conv = msgRow.conversations as { account_id: string } | null
+  // 3) Webhook fan-out for inbox / API messages — ONLY runs when step 1
+  //    actually matched a row in `messages`.
+  const firstMsg = Array.isArray(updatedMsgs) ? updatedMsgs[0] : null
+  if (firstMsg) {
+    const convRaw = firstMsg.conversations as
+      | { account_id?: string }
+      | { account_id?: string }[]
+      | null
+    const conv = Array.isArray(convRaw) ? convRaw[0] : convRaw
     const accountId = conv?.account_id
     if (accountId) {
       await dispatchWebhookEvent(
@@ -466,7 +494,7 @@ async function handleStatusUpdate(status: {
         'message.status_updated',
         {
           whatsapp_message_id: status.id,
-          conversation_id: msgRow.conversation_id,
+          conversation_id: firstMsg.conversation_id,
           status: status.status,
         }
       )
@@ -494,7 +522,7 @@ async function flagBroadcastReplyIfAny(
     // sent it.
     const { data: recs, error } = await supabaseAdmin()
       .from('broadcast_recipients')
-      .select('id, status, broadcast_id, broadcasts!inner(account_id)')
+      .select('id, status, broadcast_id, broadcasts!inner(account_id, webhook_endpoint_id)')
       .eq('contact_id', contactId)
       .eq('broadcasts.account_id', accountId)
       .in('status', ['sent', 'delivered', 'read'])
@@ -512,12 +540,21 @@ async function flagBroadcastReplyIfAny(
     if (updErr) {
       console.error('Error marking broadcast recipient replied:', updErr)
     } else {
-      await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
-        recipientId: row.id as string,
-        event: 'broadcast.replied',
-        statusOverride: 'replied',
-        firstReplyTextOverride: replyText ?? null,
-      })
+      const bMeta = (Array.isArray(row.broadcasts) ? row.broadcasts[0] : row.broadcasts) as
+        | { webhook_endpoint_id?: string | null }
+        | null
+        | undefined
+      const shouldEmit =
+        Boolean(bMeta?.webhook_endpoint_id) ||
+        (await hasAllScopeBroadcastWebhook(accountId))
+      if (shouldEmit) {
+        await dispatchBroadcastAnalyticalEvent(supabaseAdmin(), {
+          recipientId: row.id as string,
+          event: 'broadcast.replied',
+          statusOverride: 'replied',
+          firstReplyTextOverride: replyText ?? null,
+        })
+      }
     }
   } catch (err) {
     console.error('flagBroadcastReplyIfAny failed:', err)

@@ -63,7 +63,7 @@ import { cn } from '@/lib/utils';
  * beat on Supabase — the aggregate trigger in migration 003 keeps
  * counts consistent; we just need to surface the freshest snapshot.
  */
-const POLL_INTERVAL_MS = 5_000;
+const POLL_INTERVAL_MS = 12_000;
 const PAGE_SIZE = 25;
 
 type BroadcastSortKey =
@@ -168,23 +168,30 @@ export default function BroadcastsPage() {
 
   // Used to kick off polling only while something is actively sending.
   const pollTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fetchInFlight = useRef(false);
 
   const fetchBroadcasts = useCallback(
     async (silent = false) => {
+      if (fetchInFlight.current) return;
+      fetchInFlight.current = true;
       if (!silent) setRefreshing(true);
       try {
         const supabase = createClient();
         const { data, error: fetchError } = await supabase
           .from('broadcasts')
-          .select('*')
-          .order('created_at', { ascending: false });
+          .select(
+            'id, account_id, user_id, name, template_name, template_language, status, total_recipients, sent_count, delivered_count, read_count, replied_count, failed_count, scheduled_at, created_at, updated_at, whatsapp_config_id, webhook_endpoint_id',
+          )
+          .order('created_at', { ascending: false })
+          .limit(500);
 
         if (fetchError) throw fetchError;
-        setBroadcasts(data ?? []);
+        setBroadcasts((data ?? []) as unknown as Broadcast[]);
         setError(null);
       } catch (err) {
         setError(err instanceof Error ? err.message : t('errorLoad'));
       } finally {
+        fetchInFlight.current = false;
         setLoading(false);
         setRefreshing(false);
       }

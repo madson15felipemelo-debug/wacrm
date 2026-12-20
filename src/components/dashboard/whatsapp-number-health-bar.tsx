@@ -168,12 +168,14 @@ export function WhatsAppNumberHealthBar({
   const [phones, setPhones] = useState<WhatsAppPhoneHealth[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const fetchHealth = useCallback(async () => {
+  const fetchHealth = useCallback(async (forceRefresh = false) => {
     setLoading(true);
     try {
-      const url = configId
-        ? `/api/whatsapp/profile?config_id=${encodeURIComponent(configId)}`
-        : '/api/whatsapp/profile';
+      const params = new URLSearchParams();
+      if (configId) params.set('config_id', configId);
+      if (forceRefresh) params.set('refresh', 'true');
+      const qs = params.toString();
+      const url = qs ? `/api/whatsapp/profile?${qs}` : '/api/whatsapp/profile';
       const res = await fetch(url, { cache: 'no-store' });
       if (!res.ok) {
         setPhones([]);
@@ -217,7 +219,7 @@ export function WhatsAppNumberHealthBar({
           </div>
           <button
             type="button"
-            onClick={() => void fetchHealth()}
+            onClick={() => void fetchHealth(true)}
             className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
           >
             <RefreshCw className="size-3" />

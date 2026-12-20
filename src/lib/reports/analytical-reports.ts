@@ -2166,12 +2166,27 @@ export async function generateAnalyticalReport(
 
     const recips = (recipsRes.data ?? []) as any[]
 
-    // Million-row safe: look up conversations ONLY for contacts in this broadcast
-    // slice (using idx_conversations_account_contact), then load inbound messages
-    // ONLY for those matching conversation IDs (using idx_messages_conv_sender_created).
-    const recipContactIds = recips
-      .map((r) => (r.contact_id || r.contact?.id) as string | undefined)
-      .filter((id): id is string => Boolean(id))
+    // Million-row safe:
+    //   1. Look up conversations & inbound replies ONLY for contacts that actually
+    //      replied (~2–5% of recipients instead of 100%), cutting ~95% of queries.
+    //   2. Look up CPF in contact_custom_values first, and query distribution_audit_logs
+    //      ONLY for contacts still missing a CPF.
+    const recipContactIds = Array.from(
+      new Set(
+        recips
+          .map((r) => (r.contact_id || r.contact?.id) as string | undefined)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    )
+
+    const repliedContactIds = Array.from(
+      new Set(
+        recips
+          .filter((r) => r.status === 'replied' || Boolean(r.replied_at))
+          .map((r) => (r.contact_id || r.contact?.id) as string | undefined)
+          .filter((id): id is string => Boolean(id)),
+      ),
+    )
 
     const formatCpfCnpj = (raw: string): string => {
       const trimmed = raw.trim()
@@ -2194,15 +2209,17 @@ export async function generateAnalyticalReport(
       .filter((f) => /cpf|cnpj|documento/i.test(String(f.field_name || '')))
       .map((f) => f.id as string)
 
-    const [convLookupRes, cpfValuesRes, cpfAuditRes] = await Promise.all([
-      fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
-        db
-          .from('conversations')
-          .select('id, contact_id')
-          .in('contact_id', chunk)
-          .order('id', { ascending: true })
-          .range(from, to)
-      ),
+    const [convLookupRes, cpfValuesRes] = await Promise.all([
+      repliedContactIds.length > 0
+        ? fetchByIdsInChunks(repliedContactIds, (chunk, from, to) =>
+            db
+              .from('conversations')
+              .select('id, contact_id')
+              .in('contact_id', chunk)
+              .order('id', { ascending: true })
+              .range(from, to)
+          )
+        : Promise.resolve({ data: [] as any[], error: null }),
       cpfFieldIds.length > 0
         ? fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
             db
@@ -2214,16 +2231,6 @@ export async function generateAnalyticalReport(
               .range(from, to)
           )
         : Promise.resolve({ data: [] as any[], error: null }),
-      fetchByIdsInChunks(recipContactIds, (chunk, from, to) =>
-        db
-          .from('distribution_audit_logs')
-          .select('contact_id, cpf, created_at')
-          .in('contact_id', chunk)
-          .not('cpf', 'is', null)
-          .order('created_at', { ascending: false })
-          .order('id', { ascending: false })
-          .range(from, to)
-      ),
     ])
 
     const cpfByContact = new Map<string, string>()
@@ -2233,13 +2240,8 @@ export async function generateAnalyticalReport(
         cpfByContact.set(v.contact_id, formatted)
       }
     }
-    for (const a of (cpfAuditRes.data ?? []) as any[]) {
-      const formatted = a.cpf ? formatCpfCnpj(String(a.cpf)) : ''
-      if (a.contact_id && formatted && !cpfByContact.has(a.contact_id)) {
-        cpfByContact.set(a.contact_id, formatted)
-      }
-    }
 
+    const contactsMissingCpf = recipContactIds.filter((id) => !cpfByContact.has(id))
     const convToContact = new Map<string, string>()
     const matchedConvIds: string[] = []
     for (const c of (convLookupRes.data ?? []) as any[]) {
@@ -2249,18 +2251,41 @@ export async function generateAnalyticalReport(
       }
     }
 
-    const inboundMsgsRes = await fetchByIdsInChunks(matchedConvIds, (chunk, from, to) =>
-      db
-        .from('messages')
-        .select('id, conversation_id, content_type, content_text, created_at')
-        .in('conversation_id', chunk)
-        .eq('sender_type', 'customer')
-        .gte('created_at', startIso)
-        .lte('created_at', replyWindowEndIso)
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true })
-        .range(from, to)
-    )
+    const [cpfAuditRes, inboundMsgsRes] = await Promise.all([
+      contactsMissingCpf.length > 0
+        ? fetchByIdsInChunks(contactsMissingCpf, (chunk, from, to) =>
+            db
+              .from('distribution_audit_logs')
+              .select('contact_id, cpf, created_at')
+              .in('contact_id', chunk)
+              .not('cpf', 'is', null)
+              .order('created_at', { ascending: false })
+              .order('id', { ascending: false })
+              .range(from, to)
+          )
+        : Promise.resolve({ data: [] as any[], error: null }),
+      matchedConvIds.length > 0
+        ? fetchByIdsInChunks(matchedConvIds, (chunk, from, to) =>
+            db
+              .from('messages')
+              .select('id, conversation_id, content_type, content_text, created_at')
+              .in('conversation_id', chunk)
+              .eq('sender_type', 'customer')
+              .gte('created_at', startIso)
+              .lte('created_at', replyWindowEndIso)
+              .order('created_at', { ascending: true })
+              .order('id', { ascending: true })
+              .range(from, to)
+          )
+        : Promise.resolve({ data: [] as any[], error: null }),
+    ])
+
+    for (const a of (cpfAuditRes.data ?? []) as any[]) {
+      const formatted = a.cpf ? formatCpfCnpj(String(a.cpf)) : ''
+      if (a.contact_id && formatted && !cpfByContact.has(a.contact_id)) {
+        cpfByContact.set(a.contact_id, formatted)
+      }
+    }
 
     // Group customer inbound messages chronologically per contact_id
     type InboundMsgItem = {

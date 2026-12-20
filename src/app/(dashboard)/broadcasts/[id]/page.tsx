@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { fetchAllRows } from '@/lib/supabase/fetch-all';
@@ -32,6 +32,8 @@ import {
   Filter,
   Download,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Trash2,
   Webhook,
   ShieldCheck,
@@ -146,6 +148,9 @@ function downloadBlob(filename: string, content: string) {
   URL.revokeObjectURL(url);
 }
 
+const RECIPIENTS_PAGE_SIZE = 50;
+const LIVE_REFRESH_DELAY_MS = 12_000;
+
 export default function BroadcastDetailPage() {
   const params = useParams();
   const router = useRouter();
@@ -155,7 +160,11 @@ export default function BroadcastDetailPage() {
 
   const [broadcast, setBroadcast] = useState<Broadcast | null>(null);
   const [recipients, setRecipients] = useState<BroadcastRecipient[]>([]);
+  const [recipientsTotal, setRecipientsTotal] = useState(0);
+  const [page, setPage] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingPage, setLoadingPage] = useState(false);
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<RecipientStatus | 'all'>(
     'all',
@@ -165,6 +174,10 @@ export default function BroadcastDetailPage() {
   const [webhooks, setWebhooks] = useState<ApiWebhookEndpoint[]>([]);
   const [savingWebhook, setSavingWebhook] = useState(false);
   const [pushingWebhook, setPushingWebhook] = useState(false);
+  const pageRef = useRef(page);
+  const statusFilterRef = useRef(statusFilter);
+  pageRef.current = page;
+  statusFilterRef.current = statusFilter;
 
   useEffect(() => {
     fetch('/api/account/webhooks', { cache: 'no-store' })
@@ -179,11 +192,44 @@ export default function BroadcastDetailPage() {
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    async function fetchData() {
+  const fetchRecipientsPage = useCallback(
+    async (targetPage: number, targetStatus: RecipientStatus | 'all', silent = false) => {
+      if (!silent) setLoadingPage(true);
       try {
         const supabase = createClient();
+        const from = targetPage * RECIPIENTS_PAGE_SIZE;
+        const to = from + RECIPIENTS_PAGE_SIZE - 1;
+        let query = supabase
+          .from('broadcast_recipients')
+          .select(
+            'id, broadcast_id, contact_id, status, sent_at, delivered_at, read_at, replied_at, error_message, created_at, contact:contacts(id, name, phone)',
+            { count: 'exact' },
+          )
+          .eq('broadcast_id', broadcastId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to);
 
+        if (targetStatus !== 'all') {
+          query = query.eq('status', targetStatus);
+        }
+
+        const { data: recs, count, error: recsError } = await query;
+        if (recsError) throw new Error(recsError.message);
+        setRecipients((recs ?? []) as unknown as BroadcastRecipient[]);
+        setRecipientsTotal(count ?? 0);
+      } finally {
+        if (!silent) setLoadingPage(false);
+      }
+    },
+    [broadcastId],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    async function fetchInitial() {
+      try {
+        const supabase = createClient();
         const { data: bc, error: bcError } = await supabase
           .from('broadcasts')
           .select('*')
@@ -191,107 +237,132 @@ export default function BroadcastDetailPage() {
           .single();
 
         if (bcError) throw bcError;
-        setBroadcast(bc);
-
-        const { data: recs, error: recsError } = await fetchAllRows((from, to) =>
-          supabase
-            .from('broadcast_recipients')
-            .select('*, contact:contacts(*)')
-            .eq('broadcast_id', broadcastId)
-            .order('created_at', { ascending: false })
-            .order('id', { ascending: false })
-            .range(from, to),
-        );
-
-        if (recsError) throw new Error(recsError.message);
-        setRecipients(recs ?? []);
+        if (!cancelled) setBroadcast(bc);
       } catch (err) {
-        setError(err instanceof Error ? err.message : t('notFound'));
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : t('notFound'));
+        }
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
 
-    fetchData();
-  }, [broadcastId]);
+    void fetchInitial();
+    return () => {
+      cancelled = true;
+    };
+  }, [broadcastId, t]);
 
-  // While a CSV broadcast is in 'sending' state, drive the worker queue and refresh live stats
+  useEffect(() => {
+    void fetchRecipientsPage(page, statusFilter, false).catch(() => {});
+  }, [page, statusFilter, fetchRecipientsPage]);
+
+  // While a CSV broadcast is in 'sending' state, gently nudge the worker
+  // SEQUENTIALLY (never overlapping!) and refresh only the 1-row header +
+  // current 50-row page instead of pulling thousands of rows every 4.5s.
   useEffect(() => {
     if (!broadcast || broadcast.status !== 'sending') return;
     let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleNext = () => {
+      if (cancelled) return;
+      timer = setTimeout(() => {
+        void tick();
+      }, LIVE_REFRESH_DELAY_MS);
+    };
 
     const tick = async () => {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        scheduleNext();
+        return;
+      }
+
       try {
         await fetch('/api/broadcasts/worker', { method: 'GET' });
       } catch {
         // Non-blocking
       }
       if (cancelled) return;
+
       try {
         const supabase = createClient();
-        const [{ data: bc }, { data: recs }] = await Promise.all([
+        const [{ data: bc }] = await Promise.all([
           supabase.from('broadcasts').select('*').eq('id', broadcastId).single(),
-          fetchAllRows((from, to) =>
-            supabase
-              .from('broadcast_recipients')
-              .select('*, contact:contacts(*)')
-              .eq('broadcast_id', broadcastId)
-              .order('created_at', { ascending: false })
-              .order('id', { ascending: false })
-              .range(from, to),
-          ),
+          fetchRecipientsPage(pageRef.current, statusFilterRef.current, true),
         ]);
-        if (!cancelled) {
-          if (bc) setBroadcast(bc);
-          if (recs) setRecipients(recs);
+        if (!cancelled && bc) {
+          setBroadcast(bc);
         }
       } catch {
         // Non-blocking
       }
+
+      scheduleNext();
     };
 
     void tick();
-    const interval = setInterval(() => {
-      void tick();
-    }, 4500);
 
     return () => {
       cancelled = true;
-      clearInterval(interval);
+      if (timer) clearTimeout(timer);
     };
-  }, [broadcast?.status, broadcastId]);
+  }, [broadcast?.status, broadcastId, fetchRecipientsPage]);
 
-  const filteredRecipients = useMemo(
-    () =>
-      statusFilter === 'all'
-        ? recipients
-        : recipients.filter((r) => r.status === statusFilter),
-    [recipients, statusFilter],
-  );
+  const totalPages = Math.max(1, Math.ceil(recipientsTotal / RECIPIENTS_PAGE_SIZE));
 
-  function handleExport() {
-    if (!broadcast) return;
-    const header = [
-      t('table.contact'),
-      t('table.phone'),
-      t('table.status'),
-      t('table.sent'),
-      t('table.delivered'),
-      t('table.read'),
-      t('table.error'),
-    ];
-    const rows = recipients.map((r) => [
-      r.contact?.name ?? '',
-      r.contact?.phone ?? '',
-      r.status,
-      r.sent_at ?? '',
-      r.delivered_at ?? '',
-      r.read_at ?? '',
-      r.error_message ?? '',
-    ]);
-    const csv = toCsv([header, ...rows]);
-    const safeName = broadcast.name.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase();
-    downloadBlob(`broadcast-${safeName}-${broadcastId.slice(0, 8)}.csv`, csv);
+  async function handleExport() {
+    if (!broadcast || exportingCsv) return;
+    setExportingCsv(true);
+    try {
+      const supabase = createClient();
+      const { data: allRecs, error: expErr } = await fetchAllRows<BroadcastRecipient>((from, to) => {
+        let q = supabase
+          .from('broadcast_recipients')
+          .select(
+            'id, status, sent_at, delivered_at, read_at, error_message, contact:contacts(name, phone)',
+          )
+          .eq('broadcast_id', broadcastId)
+          .order('created_at', { ascending: false })
+          .order('id', { ascending: false })
+          .range(from, to);
+        if (statusFilter !== 'all') {
+          q = q.eq('status', statusFilter);
+        }
+        return q as unknown as PromiseLike<{
+          data: BroadcastRecipient[] | null;
+          error: { message: string } | null;
+        }>;
+      });
+      if (expErr) throw new Error(expErr.message);
+
+      const header = [
+        t('table.contact'),
+        t('table.phone'),
+        t('table.status'),
+        t('table.sent'),
+        t('table.delivered'),
+        t('table.read'),
+        t('table.error'),
+      ];
+      const rows = (allRecs ?? []).map((r) => [
+        r.contact?.name ?? '',
+        r.contact?.phone ?? '',
+        r.status,
+        r.sent_at ?? '',
+        r.delivered_at ?? '',
+        r.read_at ?? '',
+        r.error_message ?? '',
+      ]);
+      const csv = toCsv([header, ...rows]);
+      const safeName = broadcast.name.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase();
+      downloadBlob(`broadcast-${safeName}-${broadcastId.slice(0, 8)}.csv`, csv);
+    } catch {
+      toast.error('Falha ao exportar CSV deste disparo.');
+    } finally {
+      setExportingCsv(false);
+    }
   }
 
   async function handleWebhookChange(nextEndpointId: string | null) {
@@ -582,8 +653,8 @@ export default function BroadcastDetailPage() {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <h2 className="text-sm font-medium text-foreground">
             {statusFilter !== 'all'
-              ? t('recipientsHeader', { filtered: filteredRecipients.length, total: recipients.length })
-              : t('recipientsHeaderAll', { total: recipients.length })}
+              ? t('recipientsHeader', { filtered: recipientsTotal, total: broadcast.total_recipients })
+              : t('recipientsHeaderAll', { total: recipientsTotal || broadcast.total_recipients })}
           </h2>
           <div className="flex items-center gap-2">
             <DropdownMenu>
@@ -604,7 +675,10 @@ export default function BroadcastDetailPage() {
               </DropdownMenuTrigger>
               <DropdownMenuContent className="border-border bg-popover">
                 <DropdownMenuItem
-                  onClick={() => setStatusFilter('all')}
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setPage(0);
+                  }}
                   className={
                     statusFilter === 'all' ? 'text-primary' : 'text-popover-foreground'
                   }
@@ -614,7 +688,10 @@ export default function BroadcastDetailPage() {
                 {RECIPIENT_STATUSES.map((s) => (
                   <DropdownMenuItem
                     key={s}
-                    onClick={() => setStatusFilter(s)}
+                    onClick={() => {
+                      setStatusFilter(s);
+                      setPage(0);
+                    }}
                     className={
                       statusFilter === s
                         ? 'text-primary'
@@ -630,25 +707,34 @@ export default function BroadcastDetailPage() {
             <Button
               variant="outline"
               size="sm"
-              onClick={handleExport}
-              disabled={recipients.length === 0}
+              onClick={() => void handleExport()}
+              disabled={recipientsTotal === 0 || exportingCsv}
               className="border-border text-muted-foreground hover:bg-muted"
             >
-              <Download className="h-3.5 w-3.5" />
-              {t('exportCsv')}
+              {exportingCsv ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Download className="h-3.5 w-3.5" />
+              )}
+              {exportingCsv ? 'Exportando...' : t('exportCsv')}
             </Button>
           </div>
         </div>
 
-        {filteredRecipients.length === 0 ? (
+        {loadingPage ? (
+          <div className="flex h-32 items-center justify-center">
+            <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          </div>
+        ) : recipients.length === 0 ? (
           <div className="flex h-32 items-center justify-center">
             <p className="text-sm text-muted-foreground">
-              {recipients.length === 0
+              {broadcast.total_recipients === 0
                 ? t('noRecipients')
                 : t('noRecipientsFilter')}
             </p>
           </div>
         ) : (
+          <>
           <div className="overflow-x-auto">
             <Table>
               <TableHeader>
@@ -663,7 +749,7 @@ export default function BroadcastDetailPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredRecipients.map((recipient) => {
+                {recipients.map((recipient) => {
                   const rStatus = getRecipientStatus(recipient.status);
                   return (
                     <TableRow key={recipient.id} className="border-border">
@@ -706,6 +792,39 @@ export default function BroadcastDetailPage() {
               </TableBody>
             </Table>
           </div>
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground">
+              <span>
+                Exibindo {(page * RECIPIENTS_PAGE_SIZE + 1).toLocaleString('pt-BR')}–
+                {Math.min((page + 1) * RECIPIENTS_PAGE_SIZE, recipientsTotal).toLocaleString('pt-BR')}{' '}
+                de {recipientsTotal.toLocaleString('pt-BR')}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={page === 0 || loadingPage}
+                  onClick={() => setPage((p) => Math.max(0, p - 1))}
+                  className="border-border text-muted-foreground hover:bg-muted"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <span className="px-2 tabular-nums">
+                  Página {page + 1} de {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="icon-sm"
+                  disabled={page >= totalPages - 1 || loadingPage}
+                  onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+                  className="border-border text-muted-foreground hover:bg-muted"
+                >
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          )}
+          </>
         )}
       </div>
     </div>

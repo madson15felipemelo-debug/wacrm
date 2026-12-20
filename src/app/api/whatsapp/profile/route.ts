@@ -71,6 +71,19 @@ async function countChannelBroadcastSends(
 }
 
 const META_API_VERSION = 'v21.0';
+const PROFILE_CACHE_TTL_MS = 60_000;
+const profileResponseCache = new Map<
+  string,
+  { payload: Record<string, unknown>; expiresAt: number }
+>();
+
+function invalidateAccountProfileCache(accountId: string) {
+  for (const key of profileResponseCache.keys()) {
+    if (key.startsWith(`${accountId}:`)) {
+      profileResponseCache.delete(key);
+    }
+  }
+}
 
 function sanitizeVerifiedName(
   verifiedName: unknown,
@@ -210,6 +223,7 @@ export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
     const configId = searchParams.get('config_id');
+    const forceRefresh = searchParams.get('refresh') === 'true';
     const creds = await getAccountWhatsAppCredentials(false, configId);
     if ('error' in creds) {
       return NextResponse.json({ error: creds.error }, { status: creds.status });
@@ -223,7 +237,14 @@ export async function GET(request: Request) {
       accessToken,
     } = creds;
 
+    const cacheKey = `${accountId}:${resolvedConfigId}`;
     const nowMs = Date.now();
+    if (!forceRefresh) {
+      const cached = profileResponseCache.get(cacheKey);
+      if (cached && cached.expiresAt > nowMs) {
+        return NextResponse.json(cached.payload);
+      }
+    }
 
     const [profileRes, phoneRes, wabaPhonesRes, wabaMetaRes, sendCounts] =
       await Promise.all([
@@ -403,7 +424,7 @@ export async function GET(request: Request) {
       phones.sort((a, b) => (a.is_primary === b.is_primary ? 0 : a.is_primary ? -1 : 1));
     }
 
-    return NextResponse.json({
+    const responsePayload = {
       profile: {
         about: businessProfile.about ?? '',
         address: businessProfile.address ?? '',
@@ -417,7 +438,13 @@ export async function GET(request: Request) {
       },
       phone: primaryPhone,
       phones,
+    };
+    profileResponseCache.set(cacheKey, {
+      payload: responsePayload,
+      expiresAt: Date.now() + PROFILE_CACHE_TTL_MS,
     });
+
+    return NextResponse.json(responsePayload);
   } catch (err) {
     console.error('[GET /api/whatsapp/profile] error:', err);
     return NextResponse.json(
@@ -436,7 +463,8 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: creds.error }, { status: creds.status });
     }
 
-    const { phoneNumberId, accessToken } = creds;
+    const { accountId, phoneNumberId, accessToken } = creds;
+    invalidateAccountProfileCache(accountId);
     const contentType = request.headers.get('content-type') || '';
 
     // Case 1: Multipart photo upload
