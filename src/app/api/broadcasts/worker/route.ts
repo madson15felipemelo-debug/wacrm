@@ -5,6 +5,7 @@ import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
 import { buildTrackingButtonParams } from '@/lib/whatsapp/template-send-builder'
 import { dispatchBroadcastAnalyticalEvent } from '@/lib/webhooks/broadcast-analytics'
+import { closeFinishedBroadcasts } from '@/lib/broadcasts/close-finished'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 import { OPT_OUT_ERROR } from '@/lib/contacts/opt-out'
@@ -15,13 +16,13 @@ import {
 
 export const maxDuration = 60
 
-/** Recipients taken per run. Five sends in flight keeps Meta happy. */
-const BATCH = 300
+/** Recipients taken per run. Sized to finish comfortably within the time budget. */
+const BATCH = 120
 const CONCURRENCY = 5
-/** Stop starting new sends after this, leaving room to release claims. */
-const TIME_BUDGET_MS = 45_000
-/** A claim older than this is treated as abandoned and retaken. */
-const CLAIM_TTL_MS = 10 * 60_000
+/** Stop starting new sends after 35s, leaving 25s margin before Vercel's 60s kill. */
+const TIME_BUDGET_MS = 35_000
+/** A claim older than 3 minutes is treated as abandoned and retaken quickly. */
+const CLAIM_TTL_MS = 3 * 60_000
 
 type Admin = ReturnType<typeof supabaseAdmin>
 
@@ -32,6 +33,7 @@ interface QueueRow {
   broadcasts: {
     account_id: string
     whatsapp_config_id?: string | null
+    webhook_endpoint_id?: string | null
     template_name: string
     template_language: string
   }
@@ -83,7 +85,7 @@ export async function GET(request: Request) {
   const { data: candidates, error: selectError } = await admin
     .from('broadcast_recipients')
     .select(
-      'id, broadcast_id, template_params, broadcasts!inner(account_id, whatsapp_config_id, template_name, template_language, status), contacts!inner(phone, opted_out_at)',
+      'id, broadcast_id, template_params, broadcasts!inner(account_id, whatsapp_config_id, webhook_endpoint_id, template_name, template_language, status), contacts!inner(phone, opted_out_at)',
     )
     .eq('status', 'pending')
     .eq('broadcasts.status', 'sending')
@@ -120,48 +122,83 @@ export async function GET(request: Request) {
     { phoneNumberId: string; accessToken: string } | null
   >()
   const templateCache = new Map<string, unknown>()
+  const allScopeWebhookCache = new Map<string, boolean>()
 
   const processed = new Set<string>()
   let sent = 0
   let failed = 0
 
-  for (let i = 0; i < rows.length; i += CONCURRENCY) {
-    if (Date.now() - startedAt > TIME_BUDGET_MS) break
-    const group = rows.slice(i, i + CONCURRENCY)
-    const results = await Promise.all(
-      group.map((row) =>
-        sendOne(admin, row, sendContext, templateCache).then((ok) => ({
-          id: row.id,
-          ok,
-        })),
-      ),
-    )
-    for (const r of results) {
-      processed.add(r.id)
-      if (r.ok) sent++
-      else failed++
+  try {
+    for (let i = 0; i < rows.length; i += CONCURRENCY) {
+      if (Date.now() - startedAt > TIME_BUDGET_MS) break
+      const group = rows.slice(i, i + CONCURRENCY)
+      const results = await Promise.all(
+        group.map((row) =>
+          sendOne(
+            admin,
+            row,
+            sendContext,
+            templateCache,
+            allScopeWebhookCache,
+          ).then((ok) => ({
+            id: row.id,
+            ok,
+          })),
+        ),
+      )
+      for (const r of results) {
+        processed.add(r.id)
+        if (r.ok) sent++
+        else failed++
+      }
+    }
+  } finally {
+    // Always release claimed rows we never reached so the next run picks
+    // them up immediately instead of waiting for CLAIM_TTL_MS.
+    const unprocessed = rows.map((r) => r.id).filter((id) => !processed.has(id))
+    if (unprocessed.length > 0) {
+      await admin
+        .from('broadcast_recipients')
+        .update({ claimed_at: null })
+        .in('id', unprocessed)
     }
   }
 
-  // Rows we claimed but never reached go back to the queue right away,
-  // so the next run doesn't have to wait out the claim TTL.
-  const unprocessed = rows.map((r) => r.id).filter((id) => !processed.has(id))
-  if (unprocessed.length > 0) {
-    await admin
-      .from('broadcast_recipients')
-      .update({ claimed_at: null })
-      .in('id', unprocessed)
-  }
-
+  const unprocessedCount = rows.length - processed.size
   await closeFinishedBroadcasts(admin)
 
   return NextResponse.json({
     claimed: rows.length,
     sent,
     failed,
-    released: unprocessed.length,
+    released: unprocessedCount,
     reminders,
   })
+}
+
+async function shouldDispatchAnalyticalWebhook(
+  admin: Admin,
+  accountId: string,
+  webhookEndpointId: string | null | undefined,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  if (webhookEndpointId) return true
+  if (cache.has(accountId)) return cache.get(accountId)!
+  try {
+    const { data, error } = await admin
+      .from('webhook_endpoints')
+      .select('id')
+      .eq('account_id', accountId)
+      .eq('is_active', true)
+      .eq('broadcast_scope', 'all')
+      .limit(1)
+    const hasAll = !error && Array.isArray(data) && data.length > 0
+    cache.set(accountId, hasAll)
+    return hasAll
+  } catch {
+    cache.set(accountId, false)
+    return false
+  }
 }
 
 async function sendOne(
@@ -169,6 +206,7 @@ async function sendOne(
   row: QueueRow,
   sendContext: Map<string, { phoneNumberId: string; accessToken: string } | null>,
   templateCache: Map<string, unknown>,
+  allScopeWebhookCache: Map<string, boolean>,
 ): Promise<boolean> {
   const accountId = row.broadcasts.account_id
 
@@ -257,23 +295,34 @@ async function sendOne(
     }
   }
 
+  const emitWebhook = await shouldDispatchAnalyticalWebhook(
+    admin,
+    accountId,
+    row.broadcasts.webhook_endpoint_id,
+    allScopeWebhookCache,
+  )
+
   if (messageId) {
     await markRecipient(admin, row.id, 'sent', messageId, null)
-    await dispatchBroadcastAnalyticalEvent(admin, {
-      recipientId: row.id,
-      event: 'broadcast.sent',
-      statusOverride: 'sent',
-      messageIdOverride: messageId,
-    })
+    if (emitWebhook) {
+      await dispatchBroadcastAnalyticalEvent(admin, {
+        recipientId: row.id,
+        event: 'broadcast.sent',
+        statusOverride: 'sent',
+        messageIdOverride: messageId,
+      })
+    }
     return true
   }
   await markRecipient(admin, row.id, 'failed', null, lastError)
-  await dispatchBroadcastAnalyticalEvent(admin, {
-    recipientId: row.id,
-    event: 'broadcast.failed',
-    statusOverride: 'failed',
-    errorOverride: lastError,
-  })
+  if (emitWebhook) {
+    await dispatchBroadcastAnalyticalEvent(admin, {
+      recipientId: row.id,
+      event: 'broadcast.failed',
+      statusOverride: 'failed',
+      errorOverride: lastError,
+    })
+  }
   return false
 }
 
@@ -294,37 +343,4 @@ async function markRecipient(
       error_message: errorMessage,
     })
     .eq('id', id)
-}
-
-/**
- * Close every CSV broadcast that has no pending recipients left. Status
- * follows the existing rule: `sent` if anything went out, else `failed`.
- */
-async function closeFinishedBroadcasts(admin: Admin) {
-  const { data: open } = await admin
-    .from('broadcasts')
-    .select('id')
-    .eq('status', 'sending')
-    .contains('audience_filter', { type: 'csv' })
-  for (const b of open ?? []) {
-    const { count: pendingCount } = await admin
-      .from('broadcast_recipients')
-      .select('id', { count: 'exact', head: true })
-      .eq('broadcast_id', b.id)
-      .eq('status', 'pending')
-    if (pendingCount && pendingCount > 0) continue
-
-    const { count: sentCount } = await admin
-      .from('broadcast_recipients')
-      .select('id', { count: 'exact', head: true })
-      .eq('broadcast_id', b.id)
-      .in('status', ['sent', 'delivered', 'read', 'replied'])
-    await admin
-      .from('broadcasts')
-      .update({
-        status: (sentCount ?? 0) > 0 ? 'sent' : 'failed',
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', b.id)
-  }
 }
