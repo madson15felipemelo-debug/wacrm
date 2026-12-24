@@ -325,11 +325,99 @@ async function isDuplicateInbound(
   return (count ?? 0) > 0;
 }
 
+function normalizeBmName(bm: string | null | undefined): string {
+  return (bm ?? "").trim().toLowerCase();
+}
+
+function readStringArray(
+  obj: Record<string, unknown> | null | undefined,
+  key: string,
+): string[] {
+  if (!obj) return [];
+  const raw = obj[key];
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((x): x is string => typeof x === "string")
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Returns true iff the flow restricts execution to specific WhatsApp numbers
+ * or Business Managers via `trigger_config.whatsapp_config_ids` / `bm_names`.
+ */
+export function hasChannelFilter(
+  triggerConfig: Record<string, unknown> | null | undefined,
+): boolean {
+  return (
+    readStringArray(triggerConfig, "whatsapp_config_ids").length > 0 ||
+    readStringArray(triggerConfig, "bm_names").length > 0
+  );
+}
+
+/**
+ * Evaluates whether an inbound message received on `{ whatsappConfigId, bmName }`
+ * is allowed to trigger/advance a flow with the given `trigger_config`.
+ *
+ * When neither `whatsapp_config_ids` nor `bm_names` is populated, returns `true`
+ * (backward-compatible default: applies to all connected numbers/BMs).
+ */
+export function matchesChannelFilter(
+  triggerConfig: Record<string, unknown> | null | undefined,
+  channel: { whatsappConfigId?: string | null; bmName?: string | null },
+): boolean {
+  const ids = readStringArray(triggerConfig, "whatsapp_config_ids");
+  const bms = readStringArray(triggerConfig, "bm_names").map(normalizeBmName);
+  if (ids.length === 0 && bms.length === 0) return true;
+
+  if (channel.whatsappConfigId && ids.includes(channel.whatsappConfigId)) {
+    return true;
+  }
+  const incomingBm = normalizeBmName(channel.bmName);
+  if (incomingBm && bms.includes(incomingBm)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Interpolate `{{vars.X}}` and `{{contact.name|phone|company|email}}` in
+ * internal handoff notes so commercial summaries arrive fully filled out.
+ */
+export function interpolateHandoffNote(
+  template: string,
+  vars: Record<string, unknown>,
+  contact?: {
+    name?: string | null;
+    phone?: string | null;
+    company?: string | null;
+    email?: string | null;
+  } | null,
+): string {
+  if (!template) return "";
+  return template
+    .replace(/\{\{vars\.([a-zA-Z0-9_]+)\}\}/g, (_, key: string) => {
+      const v = vars[key];
+      if (v === undefined || v === null || String(v).trim() === "") return "—";
+      return String(v).trim();
+    })
+    .replace(
+      /\{\{contact\.(name|phone|company|email)\}\}/g,
+      (_, field: "name" | "phone" | "company" | "email") => {
+        const v = contact?.[field];
+        if (!v || !String(v).trim()) return "—";
+        return String(v).trim();
+      },
+    );
+}
+
 async function findEntryFlow(
   db: AdminClient,
   accountId: string,
   message: ParsedInbound,
   isFirstInbound: boolean,
+  channel: { whatsappConfigId?: string | null; bmName?: string | null },
+  wasConversationClosed = false,
 ): Promise<FlowRow | null> {
   // Only text messages can match an entry trigger. Interactive replies
   // are responses to existing prompts; they never start a new flow.
@@ -346,17 +434,48 @@ async function findEntryFlow(
     .order("created_at", { ascending: true });
   if (error || !flows) return null;
 
-  const typed = flows as FlowRow[];
-  for (const flow of typed) {
+  // Restrict to flows matching the receiving WhatsApp number / BM, then
+  // prioritize:
+  //   1. `keyword` triggers before `first_inbound_message` (explicit keywords win)
+  //   2. Channel-specific flows before global ("all numbers") flows
+  //   3. Original `created_at` ascending order
+  const eligible = (flows as FlowRow[])
+    .filter((flow) =>
+      matchesChannelFilter(
+        flow.trigger_config as Record<string, unknown>,
+        channel,
+      ),
+    )
+    .map((flow, idx) => ({
+      flow,
+      idx,
+      typeRank: flow.trigger_type === "keyword" ? 0 : 1,
+      scopeRank: hasChannelFilter(flow.trigger_config as Record<string, unknown>)
+        ? 0
+        : 1,
+    }))
+    .sort((a, b) => {
+      if (a.typeRank !== b.typeRank) return a.typeRank - b.typeRank;
+      if (a.scopeRank !== b.scopeRank) return a.scopeRank - b.scopeRank;
+      return a.idx - b.idx;
+    });
+
+  for (const { flow } of eligible) {
     if (flow.trigger_type === "keyword") {
-      if (matchesKeywordTrigger(
-        message.text,
-        flow.trigger_config as KeywordTriggerConfig,
-      )) {
+      if (
+        matchesKeywordTrigger(
+          message.text,
+          flow.trigger_config as KeywordTriggerConfig,
+        )
+      ) {
         return flow;
       }
-    } else if (flow.trigger_type === "first_inbound_message" && isFirstInbound) {
-      return flow;
+    } else if (flow.trigger_type === "first_inbound_message") {
+      const cfg = (flow.trigger_config ?? {}) as Record<string, unknown>;
+      const allowReopen = Boolean(cfg.retrigger_on_reopen);
+      if (isFirstInbound || (allowReopen && wasConversationClosed)) {
+        return flow;
+      }
     }
     // 'manual' triggers do not auto-start from inbound messages.
   }
@@ -483,8 +602,45 @@ async function executeHandoff(
       .update(convUpdate)
       .eq("id", run.conversation_id);
   }
+
+  let renderedNote: string | null = null;
+  if (cfg.note && cfg.note.trim()) {
+    let contactInfo: {
+      name?: string | null;
+      phone?: string | null;
+      company?: string | null;
+      email?: string | null;
+    } | null = null;
+    if (run.contact_id && cfg.note.includes("{{contact.")) {
+      const { data: c } = await db
+        .from("contacts")
+        .select("name, phone, company, email")
+        .eq("id", run.contact_id)
+        .maybeSingle();
+      contactInfo = c ?? null;
+    }
+    renderedNote = interpolateHandoffNote(
+      cfg.note,
+      (run.vars ?? {}) as Record<string, unknown>,
+      contactInfo,
+    );
+    if (run.conversation_id && renderedNote.trim()) {
+      try {
+        await db.from("conversation_notes").insert({
+          account_id: run.account_id,
+          conversation_id: run.conversation_id,
+          user_id: null,
+          author_name: "Assistente Virtual (Fluxo)",
+          body: renderedNote.trim().slice(0, 4000),
+        });
+      } catch (noteErr) {
+        console.error("[flows] conversation_notes insert failed:", noteErr);
+      }
+    }
+  }
+
   await logEvent(db, run.id, "handoff", node.node_key, {
-    note: cfg.note ?? null,
+    note: renderedNote ?? cfg.note ?? null,
     assigned_to: cfg.assign_to ?? convUpdate.assigned_agent_id ?? null,
   });
   await endRun(db, run.id, "handed_off", "handoff_node");
@@ -947,7 +1103,26 @@ export async function dispatchInboundToFlows(
     // Idempotency — only matters if there's already a run for this
     // contact. For new runs, the partial unique index catches duplicate
     // starts at INSERT time.
+    const channel = {
+      whatsappConfigId: input.whatsappConfigId ?? null,
+      bmName: input.bmName ?? null,
+    };
+
     if (activeRun) {
+      // Strict channel/BM isolation: if the active run belongs to a flow
+      // restricted to specific numbers/BMs and this message arrived on a
+      // different channel, do NOT advance or reply across channels.
+      const activeFlow = await loadFlow(db, activeRun.flow_id);
+      if (
+        activeFlow &&
+        !matchesChannelFilter(
+          activeFlow.trigger_config as Record<string, unknown>,
+          channel,
+        )
+      ) {
+        return { consumed: false, outcome: "no_match" };
+      }
+
       const dupe = await isDuplicateInbound(
         db,
         input.accountId,
@@ -965,16 +1140,11 @@ export async function dispatchInboundToFlows(
       // flow again from its first node.
       if (isFlowRestartMessage(input.message)) {
         await endRun(db, activeRun.id, "completed", "customer_restart");
-        const { data: flow } = await db
-          .from("flows")
-          .select("*")
-          .eq("id", activeRun.flow_id)
-          .maybeSingle();
-        if (!flow?.entry_node_id) {
+        if (!activeFlow?.entry_node_id) {
           return { consumed: true, flow_run_id: activeRun.id, outcome: "completed" };
         }
-        const nodes = await loadAllNodes(db, flow.id);
-        return startNewRun(db, flow as FlowRow, input, nodes);
+        const nodes = await loadAllNodes(db, activeFlow.id);
+        return startNewRun(db, activeFlow, input, nodes);
       }
       // One SELECT for the whole flow's nodes — advance loop is now
       // in-memory. See loadAllNodes.
@@ -988,6 +1158,8 @@ export async function dispatchInboundToFlows(
       input.accountId,
       input.message,
       input.isFirstInboundMessage,
+      channel,
+      Boolean(input.wasConversationClosed),
     );
     if (!flow || !flow.entry_node_id) {
       return { consumed: false, outcome: "no_match" };
@@ -1052,6 +1224,23 @@ async function handleReplyForActiveRun(
       currentNode.node_type === "send_list")
   ) {
     matched = matchReplyId(currentNode, message.reply_id);
+    if (matched) {
+      // Persist the tapped button/list title under the node's key so
+      // downstream prompts and commercial handoff notes can interpolate
+      // `{{vars.<node_key>}}` without redundant free-text questions.
+      const chosenLabel = (message.reply_title || message.reply_id).trim();
+      if (chosenLabel) {
+        const newVars = { ...run.vars, [currentNode.node_key]: chosenLabel };
+        const { error: tapErr } = await db
+          .from("flow_runs")
+          .update({ vars: newVars, reprompt_count: 0 })
+          .eq("id", run.id);
+        if (!tapErr) {
+          run.vars = newVars;
+          run.reprompt_count = 0;
+        }
+      }
+    }
   } else if (
     message.kind === "text" &&
     currentNode.node_type === "collect_input"

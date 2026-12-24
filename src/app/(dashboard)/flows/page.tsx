@@ -16,10 +16,17 @@ import {
   HelpCircle,
   UserPlus,
   FileText,
+  PhoneCall,
 } from "lucide-react";
 
 import { useTranslations } from "next-intl";
 import { useCan } from "@/hooks/use-can";
+import {
+  formatChannelScopeSummary,
+  readChannelScope,
+  useWhatsAppChannels,
+} from "@/components/flows/channel-scope-selector";
+import type { WhatsAppChannelSummary } from "@/lib/whatsapp/resolve-config";
 import { Button } from "@/components/ui/button";
 import { GatedButton } from "@/components/ui/gated-button";
 import {
@@ -86,6 +93,7 @@ export default function FlowsPage() {
   const router = useRouter();
   const canCreate = useCan("send-messages");
   const t = useTranslations("Flows.list");
+  const { channels } = useWhatsAppChannels();
   const [flows, setFlows] = useState<FlowRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
@@ -235,6 +243,7 @@ export default function FlowsPage() {
             <FlowCard
               key={flow.id}
               flow={flow}
+              channels={channels}
               onEdit={() => router.push(`/flows/${flow.id}`)}
               onDelete={() => handleDelete(flow)}
               t={t}
@@ -358,16 +367,21 @@ function EmptyState({
 
 function FlowCard({
   flow,
+  channels,
   onEdit,
   onDelete,
   t,
 }: {
   flow: FlowRow;
+  channels: WhatsAppChannelSummary[];
   onEdit: () => void;
   onDelete: () => void;
   t: ReturnType<typeof useTranslations>;
 }) {
   const triggerSummary = describeTrigger(flow, t);
+  const { whatsappConfigIds, bmNames } = readChannelScope(flow.trigger_config);
+  const isChannelScoped = whatsappConfigIds.length > 0 || bmNames.length > 0;
+  const scopeSummary = formatChannelScopeSummary(flow.trigger_config, channels);
   const StatusIcon =
     flow.status === "active"
       ? PlayCircle
@@ -398,6 +412,23 @@ function FlowCard({
       <p className="mt-2 line-clamp-2 text-xs text-muted-foreground">
         {flow.description || triggerSummary}
       </p>
+
+      {flow.trigger_type !== "manual" && (
+        <div className="mt-3">
+          <span
+            className={cn(
+              "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium",
+              isChannelScoped
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                : "border-border bg-muted/50 text-muted-foreground",
+            )}
+            title={scopeSummary}
+          >
+            <PhoneCall className="h-3 w-3 shrink-0" />
+            <span className="truncate">{scopeSummary}</span>
+          </span>
+        </div>
+      )}
 
       <div className="mt-4 flex items-center gap-3 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1">

@@ -2,6 +2,9 @@ import { describe, it, expect } from "vitest";
 import {
   matchReplyId,
   matchesKeywordTrigger,
+  hasChannelFilter,
+  matchesChannelFilter,
+  interpolateHandoffNote,
   isAutoAdvancing,
   isSuspending,
   isTerminal,
@@ -307,5 +310,86 @@ describe("evaluateConditionPredicate", () => {
         configValue: "anything",
       }),
     ).toBe(false);
+  });
+});
+
+describe("channel & BM trigger filtering", () => {
+  it("hasChannelFilter is false when neither whatsapp_config_ids nor bm_names is set", () => {
+    expect(hasChannelFilter({})).toBe(false);
+    expect(hasChannelFilter({ keywords: ["oi"] })).toBe(false);
+    expect(hasChannelFilter({ whatsapp_config_ids: [], bm_names: [] })).toBe(false);
+    expect(hasChannelFilter({ whatsapp_config_ids: ["cfg-1"] })).toBe(true);
+    expect(hasChannelFilter({ bm_names: ["JM Consultoria"] })).toBe(true);
+  });
+
+  it("matches all channels when no filter is configured", () => {
+    expect(
+      matchesChannelFilter({}, { whatsappConfigId: "cfg-1", bmName: "BM A" }),
+    ).toBe(true);
+    expect(
+      matchesChannelFilter(undefined, { whatsappConfigId: null, bmName: null }),
+    ).toBe(true);
+  });
+
+  it("matches only selected whatsapp_config_ids", () => {
+    const cfg = { whatsapp_config_ids: ["cfg-2"] };
+    expect(
+      matchesChannelFilter(cfg, { whatsappConfigId: "cfg-2", bmName: "BM B" }),
+    ).toBe(true);
+    expect(
+      matchesChannelFilter(cfg, { whatsappConfigId: "cfg-1", bmName: "BM A" }),
+    ).toBe(false);
+    expect(
+      matchesChannelFilter(cfg, { whatsappConfigId: null, bmName: "BM B" }),
+    ).toBe(false);
+  });
+
+  it("matches by bm_names case-insensitively and ignores surrounding whitespace", () => {
+    const cfg = { bm_names: ["JM Consultoria LTDA (Nova)"] };
+    expect(
+      matchesChannelFilter(cfg, {
+        whatsappConfigId: "cfg-99",
+        bmName: "  jm consultoria ltda (nova) ",
+      }),
+    ).toBe(true);
+    expect(
+      matchesChannelFilter(cfg, {
+        whatsappConfigId: "cfg-1",
+        bmName: "LUMA CONSULTORIA",
+      }),
+    ).toBe(false);
+  });
+
+  it("supports combining specific numbers and whole BMs (OR semantics)", () => {
+    const cfg = {
+      whatsapp_config_ids: ["cfg-1"],
+      bm_names: ["JM Consultoria LTDA (Nova)"],
+    };
+    expect(
+      matchesChannelFilter(cfg, { whatsappConfigId: "cfg-1", bmName: "LUMA" }),
+    ).toBe(true);
+    expect(
+      matchesChannelFilter(cfg, {
+        whatsappConfigId: "cfg-3",
+        bmName: "JM Consultoria LTDA (Nova)",
+      }),
+    ).toBe(true);
+    expect(
+      matchesChannelFilter(cfg, { whatsappConfigId: "cfg-2", bmName: "Outra BM" }),
+    ).toBe(false);
+  });
+});
+
+describe("interpolateHandoffNote", () => {
+  it("interpolates vars and contact placeholders and uses em-dash for missing fields", () => {
+    const note =
+      "Nome: {{contact.name}}\nTel: {{contact.phone}}\nValor: {{vars.valor}}\nObs: {{vars.vazio}}";
+    expect(
+      interpolateHandoffNote(
+        note,
+        { valor: "R$ 25.000", vazio: "" },
+        { name: "Carlos Silva", phone: "5547999999999" },
+      ),
+    ).toBe("Nome: Carlos Silva\nTel: 5547999999999\nValor: R$ 25.000\nObs: —");
   });
 });

@@ -62,6 +62,7 @@ import { NodeConfigForm } from './forms/node-config-form';
 import { NodeKeySelect } from './forms/fields';
 import { IssueLine } from './validation-panel';
 import { useFlowEditor, type BuilderState } from './flow-editor-state';
+import { ChannelScopeSelector } from './channel-scope-selector';
 
 // ============================================================
 // Local state shape — mirrors the DB but the configs are typed
@@ -305,12 +306,29 @@ function TriggerPanel({
           <Select
             value={state.trigger_type}
             onValueChange={(v) =>
-              setState((s) => ({
-                ...s,
-                trigger_type: v as BuilderState['trigger_type'],
-                trigger_config:
-                  v === 'keyword' ? { keywords: [] } : v === 'manual' ? {} : {},
-              }))
+              setState((s) => {
+                const prev = s.trigger_config ?? {};
+                const shared: Record<string, unknown> = {};
+                if (Array.isArray(prev.whatsapp_config_ids) && prev.whatsapp_config_ids.length > 0) {
+                  shared.whatsapp_config_ids = prev.whatsapp_config_ids;
+                }
+                if (Array.isArray(prev.bm_names) && prev.bm_names.length > 0) {
+                  shared.bm_names = prev.bm_names;
+                }
+                if (v === 'first_inbound_message' && prev.retrigger_on_reopen) {
+                  shared.retrigger_on_reopen = true;
+                }
+                return {
+                  ...s,
+                  trigger_type: v as BuilderState['trigger_type'],
+                  trigger_config:
+                    v === 'keyword'
+                      ? { ...shared, keywords: Array.isArray(prev.keywords) ? prev.keywords : [] }
+                      : v === 'manual'
+                        ? {}
+                        : shared,
+                };
+              })
             }
           >
             <SelectTrigger className="h-9 w-full bg-muted/40">
@@ -351,6 +369,17 @@ function TriggerPanel({
           </div>
         )}
       </div>
+      {state.trigger_type !== 'manual' && (
+        <div className="border-border mt-4 border-t pt-4">
+          <ChannelScopeSelector
+            triggerType={state.trigger_type}
+            triggerConfig={state.trigger_config}
+            onChange={(nextCfg) =>
+              setState((s) => ({ ...s, trigger_config: nextCfg }))
+            }
+          />
+        </div>
+      )}
       {triggerIssues.length > 0 && (
         <div className="mt-3 flex flex-col gap-1">
           {triggerIssues.map((i, ix) => (

@@ -25,13 +25,19 @@
  */
 
 import { useEffect, useState } from "react";
-import { GitFork, List } from "lucide-react";
+import { ChevronDown, GitFork, List, PhoneCall } from "lucide-react";
 
 import { FlowBuilder } from "./flow-builder";
 import { FlowCanvas } from "./flow-canvas";
-import { FlowEditorProvider } from "./flow-editor-state";
+import { FlowEditorProvider, useFlowEditor } from "./flow-editor-state";
 import { EditorHeader } from "./header";
 import { ValidationPanel } from "./validation-panel";
+import {
+  ChannelScopeSelector,
+  formatChannelScopeSummary,
+  readChannelScope,
+  useWhatsAppChannels,
+} from "./channel-scope-selector";
 import { NODE_META, nodeColors, type NodeType } from "./shared";
 import { cn } from "@/lib/utils";
 import type { FlowRow, FlowNodeRow } from "@/lib/flows/types";
@@ -98,46 +104,12 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
       <div className="flex h-full min-h-0 flex-col">
         <EditorHeader />
 
-        {/* ---- mode row: view toggle + node-type legend ----
-            Omitted entirely on mobile (canvas is unavailable there and
-            the legend is lg-only), so there's no empty band above the
-            stage on small screens. */}
-        {!isMobile && (
-          <div className="flex items-center gap-4 px-6 py-3.5">
-            <div
-              role="group"
-              aria-label="Modo do editor"
-              className="inline-flex gap-0.5 rounded-lg border border-border bg-muted p-0.5"
-            >
-              <SegButton
-                active={effectiveView === "canvas"}
-                onClick={() => choose("canvas")}
-                icon={<GitFork className="h-3.5 w-3.5" />}
-                label={t("canvasView")}
-              />
-              <SegButton
-                active={effectiveView === "list"}
-                onClick={() => choose("list")}
-                icon={<List className="h-3.5 w-3.5" />}
-                label={t("listView")}
-              />
-            </div>
-            <div className="ml-auto hidden flex-wrap items-center gap-x-3.5 gap-y-1.5 lg:flex">
-              {LEGEND_TYPES.map((t_type) => (
-                <span
-                  key={t_type}
-                  className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground"
-                >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ background: nodeColors(t_type).solid }}
-                  />
-                  {t(`nodes.${t_type}.label`)}
-                </span>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* ---- mode row: view toggle + dynamic channel/BM scope + legend ---- */}
+        <EditorModeBar
+          isMobile={isMobile}
+          effectiveView={effectiveView}
+          onChooseView={choose}
+        />
 
         {/* ---- stage: the active view, owning its own overflow ---- */}
         <div className="relative mx-6 min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-card-2">
@@ -156,6 +128,107 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
         </div>
       </div>
     </FlowEditorProvider>
+  );
+}
+
+function EditorModeBar({
+  isMobile,
+  effectiveView,
+  onChooseView,
+}: {
+  isMobile: boolean;
+  effectiveView: View;
+  onChooseView: (next: View) => void;
+}) {
+  const t = useTranslations("Flows.builder");
+  const { state, setState } = useFlowEditor();
+  const { channels } = useWhatsAppChannels();
+  const [channelsOpen, setChannelsOpen] = useState(false);
+
+  const { whatsappConfigIds, bmNames } = readChannelScope(state.trigger_config);
+  const isScoped = whatsappConfigIds.length > 0 || bmNames.length > 0;
+  const scopeLabel = formatChannelScopeSummary(state.trigger_config, channels);
+
+  return (
+    <div className="flex flex-col gap-2.5 px-6 py-3">
+      <div className="flex flex-wrap items-center gap-3">
+        {!isMobile && (
+          <div
+            role="group"
+            aria-label="Modo do editor"
+            className="inline-flex gap-0.5 rounded-lg border border-border bg-muted p-0.5"
+          >
+            <SegButton
+              active={effectiveView === "canvas"}
+              onClick={() => onChooseView("canvas")}
+              icon={<GitFork className="h-3.5 w-3.5" />}
+              label={t("canvasView")}
+            />
+            <SegButton
+              active={effectiveView === "list"}
+              onClick={() => onChooseView("list")}
+              icon={<List className="h-3.5 w-3.5" />}
+              label={t("listView")}
+            />
+          </div>
+        )}
+
+        {state.trigger_type !== "manual" && (
+          <button
+            type="button"
+            onClick={() => setChannelsOpen((o) => !o)}
+            className={cn(
+              "inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
+              isScoped
+                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15"
+                : "border-border bg-card text-foreground hover:bg-muted",
+            )}
+            title="Escolher em quais números ou BMs este fluxo dispara"
+          >
+            <PhoneCall className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate max-w-[320px]">
+              Canais: <strong>{scopeLabel}</strong>
+            </span>
+            <ChevronDown
+              className={cn(
+                "h-3.5 w-3.5 shrink-0 transition-transform",
+                channelsOpen && "rotate-180",
+              )}
+            />
+          </button>
+        )}
+
+        {!isMobile && (
+          <div className="ml-auto hidden flex-wrap items-center gap-x-3.5 gap-y-1.5 xl:flex">
+            {LEGEND_TYPES.map((t_type) => (
+              <span
+                key={t_type}
+                className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground"
+              >
+                <span
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ background: nodeColors(t_type).solid }}
+                />
+                {t(`nodes.${t_type}.label`)}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {channelsOpen && state.trigger_type !== "manual" && (
+        <div className="rounded-xl border border-border bg-card p-4 shadow-sm">
+          <ChannelScopeSelector
+            triggerType={state.trigger_type}
+            triggerConfig={state.trigger_config}
+            onChange={(nextCfg) =>
+              setState((s) => ({ ...s, trigger_config: nextCfg }))
+            }
+            compact
+          />
+        </div>
+      )}
+    </div>
   );
 }
 

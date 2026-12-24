@@ -318,7 +318,8 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           config.account_id,
           config.user_id,
           decryptedAccessToken,
-          config.id
+          config.id,
+          config.bm_name ?? null
         )
       }
     }
@@ -654,7 +655,8 @@ async function processMessage(
   // WhatsApp config; the choice is arbitrary post-017 but stable.
   configOwnerUserId: string,
   accessToken: string,
-  whatsappConfigId: string
+  whatsappConfigId: string,
+  bmName: string | null = null
 ) {
   const senderPhone = normalizePhone(message.from)
   const contactName = contact.profile.name
@@ -784,6 +786,7 @@ async function processMessage(
   const inboundText = contentText ?? message.text?.body ?? ''
   const closeConfig = await loadCloseAttendanceConfig(supabaseAdmin(), accountId)
   const isClosingNow = isCloseAttendanceMessage(inboundText, closeConfig.words)
+  const wasConversationClosed = conversation.status === 'closed'
 
   // Update conversation (reopen if previously closed and not a closing word)
   const { error: convError } = await supabaseAdmin()
@@ -905,6 +908,9 @@ async function processMessage(
     userId: configOwnerUserId,
     contactId: contactRecord.id,
     conversationId: conversation.id,
+    whatsappConfigId,
+    bmName,
+    wasConversationClosed,
     message:
       interactiveReplyId
         ? {

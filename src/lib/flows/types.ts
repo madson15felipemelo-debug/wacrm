@@ -208,17 +208,32 @@ export type FlowNodeType = FlowNodeConfig["node_type"];
 // Triggers (matches `flows.trigger_type` + `trigger_config`)
 // ============================================================
 
-export interface KeywordTriggerConfig {
+/**
+ * Optional dynamic channel / BM filter stored inside `flows.trigger_config`
+ * (JSONB — zero SQL migration required). When both arrays are empty or
+ * omitted, the flow applies to ALL connected WhatsApp numbers / BMs.
+ * When either array is populated, an inbound message matches iff its
+ * receiving channel's `id` is in `whatsapp_config_ids` OR its `bm_name`
+ * (case-insensitive) is in `bm_names`.
+ */
+export interface FlowChannelFilter {
+  whatsapp_config_ids?: string[];
+  bm_names?: string[];
+  /**
+   * Used by `first_inbound_message`: when true, also starts the flow if
+   * the customer messages again after a previous conversation was closed.
+   */
+  retrigger_on_reopen?: boolean;
+}
+
+export interface KeywordTriggerConfig extends FlowChannelFilter {
   /** One or more keywords. Match is case-insensitive by default. */
   keywords: string[];
   match_type?: "exact" | "contains";
   case_sensitive?: boolean;
 }
 
-// No knobs in v1 — the trigger has a single semantic. Kept as a type
-// alias (not an empty interface) for forward compat without tripping
-// the no-empty-object-type lint rule.
-export type FirstInboundTriggerConfig = Record<string, never>;
+export type FirstInboundTriggerConfig = FlowChannelFilter;
 
 export type FlowTriggerConfig =
   | { trigger_type: "keyword"; config: KeywordTriggerConfig }
@@ -344,6 +359,12 @@ export interface DispatchInboundInput {
   userId: string;
   contactId: string;
   conversationId: string;
+  /** Receiving WhatsApp channel ID (`whatsapp_config.id`) for per-number filtering. */
+  whatsappConfigId?: string | null;
+  /** Receiving channel's Business Manager label (`whatsapp_config.bm_name`) for per-BM filtering. */
+  bmName?: string | null;
+  /** True when the conversation was `closed` immediately before this inbound message arrived. */
+  wasConversationClosed?: boolean;
   message: ParsedInbound;
 }
 
