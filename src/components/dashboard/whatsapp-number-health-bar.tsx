@@ -406,10 +406,10 @@ export function WhatsAppNumberHealthBar({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-3.5 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
-          {/* Left: Avatar + Identity + Dynamic BM/Number Dropdown */}
-          <div className="flex items-center gap-3 min-w-0">
-            <Avatar className="size-10 shrink-0 ring-1 ring-border">
+        <div className="flex flex-col gap-3 px-4 py-2.5 xl:flex-row xl:items-center xl:justify-between">
+          {/* Left: Avatar + Clean 2-line Identity & BM Switcher */}
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <Avatar className="size-9 shrink-0 ring-1 ring-border">
               {activeHealth?.profile_picture_url ? (
                 <AvatarImage
                   src={activeHealth.profile_picture_url}
@@ -421,126 +421,134 @@ export function WhatsAppNumberHealthBar({
               </AvatarFallback>
             </Avatar>
 
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {canSwitch ? (
-                  <DropdownMenu>
-                    <DropdownMenuTrigger className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 -ml-1.5 text-left transition-colors hover:bg-muted focus:outline-none cursor-pointer">
-                      <span className="truncate text-sm font-semibold text-foreground max-w-[200px] sm:max-w-[240px]">
-                        {displayTitle}
-                      </span>
-                      {displayPhone && (
-                        <span className="text-xs font-mono text-muted-foreground">
-                          {displayPhone}
-                        </span>
-                      )}
-                      {activeBmName && (
-                        <span className="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                          <Building2 className="size-2.5 opacity-70" />
-                          <span className="max-w-[130px] truncate">{activeBmName}</span>
-                        </span>
-                      )}
-                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                    </DropdownMenuTrigger>
-                    <DropdownMenuContent
-                      align="start"
-                      className="w-80 border-border bg-popover"
-                    >
-                      {bmGroups.map((group, gIdx) => (
-                        <div key={group.bmName}>
-                          {gIdx > 0 && <DropdownMenuSeparator />}
-                          <DropdownMenuGroup>
-                            <DropdownMenuLabel className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                              <Building2 className="size-3" />
-                              <span className="truncate">{group.bmName}</span>
-                            </DropdownMenuLabel>
-                            {group.items.map((ch) => {
-                              const selected = ch.id === activeConfigId;
-                              const chHealth = healthByConfigId[ch.id];
-                              const chQuality = chHealth
-                                ? getQualityMeta(chHealth.quality_rating)
-                                : null;
-                              return (
-                                <DropdownMenuItem
-                                  key={ch.id}
-                                  onClick={() => handleSelectChannel(ch.id)}
-                                  className="flex items-center justify-between gap-2 py-2 cursor-pointer"
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex items-center gap-1.5">
-                                      <span
-                                        className={cn(
-                                          'size-2 shrink-0 rounded-full',
-                                          chQuality
-                                            ? chQuality.dotClass
-                                            : ch.status === 'connected'
-                                              ? 'bg-emerald-500/70'
-                                              : 'bg-muted-foreground/40',
-                                        )}
-                                      />
-                                      <span className="truncate text-xs font-semibold text-foreground">
-                                        {ch.label || ch.display_phone || ch.phone_number_id}
-                                      </span>
-                                      {ch.is_primary && (
-                                        <span className="rounded bg-primary/10 px-1 py-0.5 text-[9.5px] font-medium text-primary">
-                                          Principal
-                                        </span>
-                                      )}
-                                    </div>
-                                    {ch.display_phone && (
-                                      <p className="pl-3.5 font-mono text-[11px] text-muted-foreground">
-                                        {ch.display_phone}
-                                      </p>
-                                    )}
-                                  </div>
-                                  {selected && (
-                                    <Check className="size-3.5 shrink-0 text-primary" />
-                                  )}
-                                </DropdownMenuItem>
-                              );
-                            })}
-                          </DropdownMenuGroup>
-                        </div>
-                      ))}
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                ) : (
-                  <>
-                    <span className="text-sm font-semibold text-foreground truncate">
+            {canSwitch ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger className="group flex min-w-0 flex-col items-start rounded-lg px-2 py-1 -mx-2 -my-1 text-left transition-colors hover:bg-muted/70 focus:outline-none cursor-pointer">
+                  <div className="flex max-w-full items-center gap-1.5">
+                    <span className="truncate text-sm font-semibold leading-tight text-foreground">
                       {displayTitle}
                     </span>
+                    <ChevronDown className="size-3.5 shrink-0 text-muted-foreground transition-transform group-hover:text-foreground" />
+                  </div>
+                  <div className="mt-0.5 flex max-w-full items-center gap-1.5 text-[11.5px] leading-tight text-muted-foreground">
                     {displayPhone && (
-                      <span className="text-xs font-mono text-muted-foreground">
+                      <span className="shrink-0 whitespace-nowrap font-mono text-foreground/80">
                         {displayPhone}
                       </span>
                     )}
+                    {displayPhone && activeBmName && (
+                      <span className="text-border">·</span>
+                    )}
                     {activeBmName && (
-                      <span className="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                        <Building2 className="size-2.5 opacity-70" />
-                        {activeBmName}
+                      <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                        <Building2 className="size-3 shrink-0 opacity-65" />
+                        <span className="truncate">{activeBmName}</span>
                       </span>
                     )}
-                  </>
-                )}
+                  </div>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="start"
+                  className="w-80 border-border bg-popover"
+                >
+                  {bmGroups.map((group, gIdx) => (
+                    <div key={group.bmName}>
+                      {gIdx > 0 && <DropdownMenuSeparator />}
+                      <DropdownMenuGroup>
+                        <DropdownMenuLabel className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <Building2 className="size-3" />
+                          <span className="truncate">{group.bmName}</span>
+                        </DropdownMenuLabel>
+                        {group.items.map((ch) => {
+                          const selected = ch.id === activeConfigId;
+                          const chHealth = healthByConfigId[ch.id];
+                          const chQuality = chHealth
+                            ? getQualityMeta(chHealth.quality_rating)
+                            : null;
+                          return (
+                            <DropdownMenuItem
+                              key={ch.id}
+                              onClick={() => handleSelectChannel(ch.id)}
+                              className="flex items-center justify-between gap-2 py-2 cursor-pointer"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'size-2 shrink-0 rounded-full',
+                                      chQuality
+                                        ? chQuality.dotClass
+                                        : ch.status === 'connected'
+                                          ? 'bg-emerald-500/70'
+                                          : 'bg-muted-foreground/40',
+                                    )}
+                                  />
+                                  <span className="truncate text-xs font-semibold text-foreground">
+                                    {ch.label ||
+                                      ch.display_phone ||
+                                      ch.phone_number_id}
+                                  </span>
+                                  {ch.is_primary && (
+                                    <span className="rounded bg-primary/10 px-1 py-0.5 text-[9.5px] font-medium text-primary">
+                                      Principal
+                                    </span>
+                                  )}
+                                </div>
+                                {ch.display_phone && (
+                                  <p className="pl-3.5 whitespace-nowrap font-mono text-[11px] text-muted-foreground">
+                                    {ch.display_phone}
+                                  </p>
+                                )}
+                              </div>
+                              {selected && (
+                                <Check className="size-3.5 shrink-0 text-primary" />
+                              )}
+                            </DropdownMenuItem>
+                          );
+                        })}
+                      </DropdownMenuGroup>
+                    </div>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate text-sm font-semibold leading-tight text-foreground">
+                  {displayTitle}
+                </span>
+                <div className="mt-0.5 flex max-w-full items-center gap-1.5 text-[11.5px] leading-tight text-muted-foreground">
+                  {displayPhone && (
+                    <span className="shrink-0 whitespace-nowrap font-mono text-foreground/80">
+                      {displayPhone}
+                    </span>
+                  )}
+                  {displayPhone && activeBmName && (
+                    <span className="text-border">·</span>
+                  )}
+                  {activeBmName && (
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                      <Building2 className="size-3 shrink-0 opacity-65" />
+                      <span className="truncate">{activeBmName}</span>
+                    </span>
+                  )}
+                </div>
               </div>
-              <p className="text-xs text-muted-foreground truncate">
-                {quality.description}
-              </p>
-            </div>
+            )}
           </div>
 
-          {/* Right: Health Scale + Status + Daily Limit + Expand All + Refresh */}
-          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+          {/* Right: Single-line Health + Status + Quota + Expand + Refresh */}
+          <div className="flex flex-wrap items-center gap-2 xl:flex-nowrap xl:shrink-0">
             {/* Escala Visual: Baixa | Média | Boa */}
-            <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
+            <div
+              className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1 whitespace-nowrap"
+              title={quality.description}
+            >
               <Activity className="size-3.5 text-muted-foreground shrink-0" />
-              <span className="text-xs text-muted-foreground">
-                Saúde do número:
-              </span>
-              <div className="inline-flex items-center gap-1 rounded-md bg-background/80 p-0.5 border border-border/60">
+              <span className="text-xs text-muted-foreground">Saúde:</span>
+              <div className="inline-flex items-center gap-0.5 rounded-md bg-background/80 p-0.5 border border-border/60">
                 <span
                   className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors',
                     quality.level === 'low'
                       ? 'bg-red-500 text-white font-semibold shadow-2xs'
                       : 'text-muted-foreground/60',
@@ -550,7 +558,7 @@ export function WhatsAppNumberHealthBar({
                 </span>
                 <span
                   className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors',
                     quality.level === 'medium'
                       ? 'bg-amber-500 text-white font-semibold shadow-2xs'
                       : 'text-muted-foreground/60',
@@ -560,7 +568,7 @@ export function WhatsAppNumberHealthBar({
                 </span>
                 <span
                   className={cn(
-                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    'rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors',
                     quality.level === 'good'
                       ? 'bg-emerald-500 text-white font-semibold shadow-2xs'
                       : 'text-muted-foreground/60',
@@ -572,45 +580,50 @@ export function WhatsAppNumberHealthBar({
             </div>
 
             {/* Status da Conexão */}
-            <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
-              <Wifi className="size-3.5 text-muted-foreground" />
-              <span className="text-muted-foreground">Status:</span>
+            <span
+              className={cn(
+                'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap',
+                statusMeta.className,
+              )}
+              title={`Status da linha na Meta: ${statusMeta.label}`}
+            >
+              <Wifi className="size-3.5 opacity-80 shrink-0" />
               <span
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold',
-                  statusMeta.className,
+                  'size-1.5 rounded-full shrink-0',
+                  statusMeta.tone === 'ok'
+                    ? 'bg-emerald-500'
+                    : statusMeta.tone === 'warn'
+                      ? 'bg-amber-500'
+                      : 'bg-red-500',
                 )}
-              >
-                <span
-                  className={cn(
-                    'size-1.5 rounded-full',
-                    statusMeta.tone === 'ok'
-                      ? 'bg-emerald-500'
-                      : statusMeta.tone === 'warn'
-                        ? 'bg-amber-500'
-                        : 'bg-red-500',
-                  )}
-                />
-                {statusMeta.label}
-              </span>
-            </div>
+              />
+              {statusMeta.label}
+            </span>
 
             {/* Limite Diário + Cota Disponível (24h) */}
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-xs">
+            <div
+              className="flex h-8 items-center gap-1.5 rounded-lg border border-primary/25 bg-primary/5 px-2.5 text-xs whitespace-nowrap"
+              title={
+                activeHealth?.quota && activeHealth.quota.dailyLimit > 0
+                  ? `Limite diário: ${tierLabel} · ${activeHealth.quota.usedLast24h.toLocaleString('pt-BR')} usados nas últimas 24h`
+                  : `Limite diário: ${tierLabel}`
+              }
+            >
               <Zap className="size-3.5 text-primary shrink-0" />
-              <span className="text-muted-foreground">Limite diário:</span>
               <span className="font-bold text-foreground">{tierLabel}</span>
               {activeHealth?.quota && activeHealth.quota.dailyLimit > 0 && (
                 <>
                   <span className="text-border">|</span>
                   <span className="text-muted-foreground">
-                    Disponível hoje:{' '}
+                    Disp.:{' '}
                     <strong className="text-emerald-600 dark:text-emerald-400">
                       {activeHealth.quota.remainingToday.toLocaleString('pt-BR')}
-                    </strong>{' '}
-                    <span className="text-[11px]">
+                    </strong>
+                    <span className="hidden 2xl:inline text-[11px]">
+                      {' '}
                       ({activeHealth.quota.usedLast24h.toLocaleString('pt-BR')}{' '}
-                      usados em 24h)
+                      usados)
                     </span>
                   </span>
                 </>
@@ -623,19 +636,19 @@ export function WhatsAppNumberHealthBar({
                 type="button"
                 onClick={() => setShowAll((prev) => !prev)}
                 className={cn(
-                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
+                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer shrink-0',
                   showAll
                     ? 'border-primary/40 bg-primary/10 text-primary'
                     : 'border-border bg-muted/20 text-muted-foreground hover:bg-muted hover:text-foreground',
                 )}
                 title="Comparar saúde e limites de todas as BMs e números"
               >
-                <Layers className="size-3.5" />
-                <span>{showAll ? 'Recolher' : `Ver todos (${channels.length})`}</span>
+                <Layers className="size-3.5 shrink-0" />
+                <span>{showAll ? 'Recolher' : `Todas (${channels.length})`}</span>
                 {showAll ? (
-                  <ChevronUp className="size-3" />
+                  <ChevronUp className="size-3 shrink-0" />
                 ) : (
-                  <ChevronDown className="size-3" />
+                  <ChevronDown className="size-3 shrink-0" />
                 )}
               </button>
             )}
@@ -650,7 +663,7 @@ export function WhatsAppNumberHealthBar({
                   ? 'Atualizar todas as linhas agora'
                   : 'Atualizar saúde desta linha agora'
               }
-              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-muted/20 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50 cursor-pointer"
+              className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/20 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw
                 className={cn('size-3.5', refreshing && 'animate-spin')}
