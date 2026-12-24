@@ -718,6 +718,14 @@ interface ConversationItemProps {
   t: ReturnType<typeof useTranslations>;
 }
 
+function tagSortWeight(name: string): number {
+  const n = name.trim().toLowerCase();
+  if (n.includes("quente")) return 0;
+  if (n.includes("morno")) return 1;
+  if (n.includes("frio")) return 2;
+  return 10;
+}
+
 function ConversationItem({
   conversation,
   isActive,
@@ -728,6 +736,18 @@ function ConversationItem({
   const contact = conversation.contact;
   const displayName = contact?.name || contact?.phone || t("unknown");
   const initials = displayName.charAt(0).toUpperCase();
+  const sortedTags = useMemo(() => {
+    const raw = contact?.tags ?? [];
+    if (raw.length <= 1) return raw;
+    return [...raw].sort((a, b) => {
+      const wa = tagSortWeight(a.name);
+      const wb = tagSortWeight(b.name);
+      if (wa !== wb) return wa - wb;
+      return a.name.localeCompare(b.name);
+    });
+  }, [contact?.tags]);
+  const visibleTags = sortedTags.slice(0, 3);
+  const extraTagCount = Math.max(0, sortedTags.length - visibleTags.length);
 
   const handleClick = useCallback(() => {
     onSelect(conversation);
@@ -792,8 +812,31 @@ function ConversationItem({
             />
           </div>
         </div>
-        {(conversation.campaign || channelLabel) && (
-          <div className="mt-1 flex flex-wrap items-center gap-1">
+        {(conversation.campaign || channelLabel || visibleTags.length > 0) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {visibleTags.map((tag) => (
+              <span
+                key={tag.id}
+                className="inline-flex max-w-[140px] items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-semibold leading-none"
+                style={{
+                  backgroundColor: `${tag.color}1F`,
+                  borderColor: `${tag.color}55`,
+                  color: tag.color,
+                }}
+                title={tag.name}
+              >
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: tag.color }}
+                />
+                <span className="truncate">{tag.name}</span>
+              </span>
+            ))}
+            {extraTagCount > 0 && (
+              <span className="inline-flex items-center rounded-full border border-border bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium leading-none text-muted-foreground">
+                +{extraTagCount}
+              </span>
+            )}
             {channelLabel && (
               <span className="inline-flex items-center gap-1 rounded border border-border bg-muted/70 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                 <Phone className="h-2.5 w-2.5 opacity-70" />
