@@ -1,11 +1,16 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Building2,
+  Check,
   CheckCircle2,
-  Phone,
+  ChevronDown,
+  ChevronUp,
+  Layers,
+  Loader2,
   RefreshCw,
   ShieldAlert,
   Wifi,
@@ -13,7 +18,19 @@ import {
 } from 'lucide-react';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
+import type { WhatsAppChannelSummary } from '@/lib/whatsapp/resolve-config';
+
+const SELECTED_CHANNEL_STORAGE_KEY = 'wacrm.healthBar.selectedConfigId';
 
 export interface WhatsAppQuotaInfo {
   tierCode: string;
@@ -160,84 +177,228 @@ export function formatMessagingTier(tierRaw: string | undefined): string {
   }
 }
 
+function parseProfilePayload(payload: unknown): WhatsAppPhoneHealth | null {
+  const data = payload as {
+    phones?: WhatsAppPhoneHealth[];
+    phone?: WhatsAppPhoneHealth;
+    profile?: { profile_picture_url?: string | null };
+  } | null;
+  if (!data) return null;
+  if (Array.isArray(data.phones) && data.phones.length > 0) {
+    return data.phones.find((p) => p.is_primary) ?? data.phones[0];
+  }
+  if (data.phone) {
+    return {
+      ...data.phone,
+      profile_picture_url: data.profile?.profile_picture_url ?? null,
+      is_primary: true,
+    };
+  }
+  return null;
+}
+
 export function WhatsAppNumberHealthBar({
   configId,
 }: {
   configId?: string | null;
 } = {}) {
-  const [phones, setPhones] = useState<WhatsAppPhoneHealth[]>([]);
-  const [loading, setLoading] = useState(true);
+  const isPinned = Boolean(configId);
 
-  const fetchHealth = useCallback(async (forceRefresh = false) => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (configId) params.set('config_id', configId);
-      if (forceRefresh) params.set('refresh', 'true');
-      const qs = params.toString();
-      const url = qs ? `/api/whatsapp/profile?${qs}` : '/api/whatsapp/profile';
-      const res = await fetch(url, { cache: 'no-store' });
-      if (!res.ok) {
-        setPhones([]);
-        return;
-      }
-      const payload = await res.json();
-      if (Array.isArray(payload?.phones) && payload.phones.length > 0) {
-        setPhones(payload.phones);
-      } else if (payload?.phone) {
-        setPhones([
-          {
-            ...payload.phone,
-            profile_picture_url: payload.profile?.profile_picture_url ?? null,
-            is_primary: true,
-          },
-        ]);
-      } else {
-        setPhones([]);
-      }
-    } catch {
-      // Ignore silently on dashboard if WhatsApp is not configured yet
-    } finally {
-      setLoading(false);
-    }
-  }, [configId]);
+  const [channels, setChannels] = useState<WhatsAppChannelSummary[]>([]);
+  const [channelsLoaded, setChannelsLoaded] = useState(false);
+  const [selectedConfigId, setSelectedConfigId] = useState<string | null>(null);
 
+  // Per-channel health cache in state so switching between BMs/numbers or
+  // expanding "Ver todos" reuses already-loaded data without redundant fetches.
+  const [healthByConfigId, setHealthByConfigId] = useState<
+    Record<string, WhatsAppPhoneHealth | null>
+  >({});
+  const healthCacheRef = useRef<Record<string, WhatsAppPhoneHealth | null>>({});
+
+  const [loadingActive, setLoadingActive] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [loadingAll, setLoadingAll] = useState(false);
+
+  // 1. Load connected WhatsApp channels once (fast DB-only endpoint, no Meta ping)
   useEffect(() => {
-    void fetchHealth();
-  }, [fetchHealth]);
+    let alive = true;
+    fetch('/api/whatsapp/config?list=true', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : { channels: [] }))
+      .then((json: { channels?: WhatsAppChannelSummary[] }) => {
+        if (!alive) return;
+        const list = Array.isArray(json.channels) ? json.channels : [];
+        setChannels(list);
 
-  if (!loading && phones.length === 0) return null;
+        if (!isPinned && list.length > 0) {
+          let saved: string | null = null;
+          try {
+            saved = window.localStorage.getItem(SELECTED_CHANNEL_STORAGE_KEY);
+          } catch {
+            // ignore storage errors
+          }
+          const validSaved = saved && list.some((c) => c.id === saved) ? saved : null;
+          const primary = list.find((c) => c.is_primary)?.id ?? list[0].id;
+          setSelectedConfigId(validSaved ?? primary);
+        }
+        setChannelsLoaded(true);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setChannels([]);
+        setChannelsLoaded(true);
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, [isPinned]);
+
+  // Effective channel ID shown in the main 1-row bar
+  const activeConfigId = useMemo(() => {
+    if (configId) return configId;
+    if (selectedConfigId) return selectedConfigId;
+    const primary = channels.find((c) => c.is_primary)?.id ?? channels[0]?.id;
+    return primary ?? null;
+  }, [configId, selectedConfigId, channels]);
+
+  // Group channels by BM for the dropdown and expanded drawer
+  const bmGroups = useMemo(() => {
+    const map = new Map<string, WhatsAppChannelSummary[]>();
+    for (const ch of channels) {
+      const bm = (ch.bm_name ?? '').trim() || 'Sem BM informada';
+      const arr = map.get(bm) ?? [];
+      arr.push(ch);
+      map.set(bm, arr);
+    }
+    return Array.from(map.entries()).map(([bmName, items]) => ({
+      bmName,
+      items,
+    }));
+  }, [channels]);
+
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === activeConfigId) ?? null,
+    [channels, activeConfigId],
+  );
+
+  // Fetch health for a single channel ID (uses server 60s cache unless forceRefresh=true)
+  const fetchChannelHealth = useCallback(
+    async (targetId: string | null, forceRefresh = false) => {
+      const key = targetId ?? '__default__';
+      if (!forceRefresh && key in healthCacheRef.current) {
+        return healthCacheRef.current[key];
+      }
+      try {
+        const params = new URLSearchParams();
+        if (targetId) params.set('config_id', targetId);
+        if (forceRefresh) params.set('refresh', 'true');
+        const qs = params.toString();
+        const url = qs ? `/api/whatsapp/profile?${qs}` : '/api/whatsapp/profile';
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) return null;
+        const payload = await res.json();
+        const parsed = parseProfilePayload(payload);
+        healthCacheRef.current[key] = parsed;
+        setHealthByConfigId((prev) => ({ ...prev, [key]: parsed }));
+        return parsed;
+      } catch {
+        return null;
+      }
+    },
+    [],
+  );
+
+  // 2. Fetch ONLY the active channel when it changes (keeps Dashboard fast!)
+  useEffect(() => {
+    if (!channelsLoaded) return;
+    if (channels.length === 0 && !configId) {
+      setLoadingActive(false);
+      return;
+    }
+    const key = activeConfigId ?? '__default__';
+    if (key in healthCacheRef.current) {
+      setLoadingActive(false);
+      return;
+    }
+    let alive = true;
+    setLoadingActive(true);
+    void fetchChannelHealth(activeConfigId, false).finally(() => {
+      if (alive) setLoadingActive(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [channelsLoaded, channels.length, configId, activeConfigId, fetchChannelHealth]);
+
+  // 3. When user expands "Ver todos", fetch any not-yet-loaded channels on demand
+  useEffect(() => {
+    if (!showAll || channels.length <= 1) return;
+    const missing = channels.filter((c) => !(c.id in healthCacheRef.current));
+    if (missing.length === 0) return;
+
+    let alive = true;
+    setLoadingAll(true);
+    Promise.all(missing.map((c) => fetchChannelHealth(c.id, false))).finally(() => {
+      if (alive) setLoadingAll(false);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [showAll, channels, fetchChannelHealth]);
+
+  const handleSelectChannel = useCallback((id: string) => {
+    setSelectedConfigId(id);
+    try {
+      window.localStorage.setItem(SELECTED_CHANNEL_STORAGE_KEY, id);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      if (showAll && channels.length > 1) {
+        await Promise.all(channels.map((c) => fetchChannelHealth(c.id, true)));
+      } else {
+        await fetchChannelHealth(activeConfigId, true);
+      }
+    } finally {
+      setRefreshing(false);
+    }
+  }, [showAll, channels, activeConfigId, fetchChannelHealth]);
+
+  const activeKey = activeConfigId ?? '__default__';
+  const activeHealth = healthByConfigId[activeKey] ?? null;
+  const canSwitch = !isPinned && channels.length > 1;
+
+  if (channelsLoaded && channels.length === 0 && !activeHealth) {
+    return null;
+  }
+
+  const quality = getQualityMeta(activeHealth?.quality_rating);
+  const statusMeta = formatPhoneStatus(activeHealth?.status);
+  const tierLabel = formatMessagingTier(activeHealth?.messaging_limit_tier);
+  const displayTitle =
+    activeChannel?.label || activeHealth?.verified_name || 'WhatsApp Oficial';
+  const displayPhone =
+    activeHealth?.display_phone_number || activeChannel?.display_phone || '';
+  const activeBmName = (activeChannel?.bm_name ?? '').trim();
 
   return (
     <div className="rounded-xl border border-border bg-card shadow-2xs overflow-hidden">
-      {/* Header when multiple numbers exist */}
-      {!loading && phones.length > 1 && (
-        <div className="flex items-center justify-between border-b border-border bg-muted/20 px-4 py-2">
-          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-            <Phone className="size-3.5 text-primary" />
-            Números do WhatsApp na conta ({phones.length})
-          </div>
-          <button
-            type="button"
-            onClick={() => void fetchHealth(true)}
-            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground transition-colors"
-          >
-            <RefreshCw className="size-3" />
-            Atualizar todos
-          </button>
-        </div>
-      )}
-
-      {loading ? (
+      {/* ================= COMPACT 1-ROW PRIMARY BAR ================= */}
+      {loadingActive && !activeHealth ? (
         <div className="flex items-center gap-3.5 px-4 py-3.5">
           <Avatar className="size-10 shrink-0 ring-1 ring-border">
             <AvatarFallback className="bg-primary/10 text-xs font-bold text-primary">
               WA
             </AvatarFallback>
           </Avatar>
-          <div>
+          <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-foreground">
-              Verificando linhas do WhatsApp...
+              Verificando linha {activeChannel?.label || 'do WhatsApp'}...
             </p>
             <p className="text-xs text-muted-foreground">
               Consultando qualidade e status na API da Meta...
@@ -245,159 +406,392 @@ export function WhatsAppNumberHealthBar({
           </div>
         </div>
       ) : (
-        <div className="divide-y divide-border">
-          {phones.map((item, idx) => {
-            const quality = getQualityMeta(item.quality_rating);
-            const statusMeta = formatPhoneStatus(item.status);
-            const tierLabel = formatMessagingTier(item.messaging_limit_tier);
+        <div className="flex flex-col gap-3.5 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+          {/* Left: Avatar + Identity + Dynamic BM/Number Dropdown */}
+          <div className="flex items-center gap-3 min-w-0">
+            <Avatar className="size-10 shrink-0 ring-1 ring-border">
+              {activeHealth?.profile_picture_url ? (
+                <AvatarImage
+                  src={activeHealth.profile_picture_url}
+                  alt={displayTitle}
+                />
+              ) : null}
+              <AvatarFallback className="bg-primary/10 text-xs font-bold text-primary">
+                {displayTitle.charAt(0).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
 
-            return (
-              <div
-                key={item.id || item.display_phone_number || idx}
-                className="flex flex-col gap-4 px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between"
-              >
-                {/* Identificação da Linha */}
-                <div className="flex items-center gap-3.5 min-w-0">
-                  <Avatar className="size-10 shrink-0 ring-1 ring-border">
-                    {item.profile_picture_url ? (
-                      <AvatarImage
-                        src={item.profile_picture_url}
-                        alt={item.verified_name || 'WhatsApp'}
-                      />
-                    ) : null}
-                    <AvatarFallback className="bg-primary/10 text-xs font-bold text-primary">
-                      {(item.verified_name || 'WA').charAt(0).toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
-
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground truncate">
-                        {item.verified_name || 'WhatsApp Oficial'}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                {canSwitch ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-0.5 -ml-1.5 text-left transition-colors hover:bg-muted focus:outline-none cursor-pointer">
+                      <span className="truncate text-sm font-semibold text-foreground max-w-[200px] sm:max-w-[240px]">
+                        {displayTitle}
                       </span>
-                      {item.display_phone_number && (
+                      {displayPhone && (
                         <span className="text-xs font-mono text-muted-foreground">
-                          {item.display_phone_number}
+                          {displayPhone}
                         </span>
                       )}
-                      {phones.length > 1 && item.is_primary && (
-                        <Badge
-                          variant="outline"
-                          className="border-primary/30 bg-primary/10 text-primary text-[10px]"
-                        >
-                          Principal no CRM
-                        </Badge>
+                      {activeBmName && (
+                        <span className="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                          <Building2 className="size-2.5 opacity-70" />
+                          <span className="max-w-[130px] truncate">{activeBmName}</span>
+                        </span>
                       )}
-                    </div>
-                    <p className="text-xs text-muted-foreground truncate">
-                      {quality.description}
-                    </p>
-                  </div>
+                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent
+                      align="start"
+                      className="w-80 border-border bg-popover"
+                    >
+                      {bmGroups.map((group, gIdx) => (
+                        <div key={group.bmName}>
+                          {gIdx > 0 && <DropdownMenuSeparator />}
+                          <DropdownMenuGroup>
+                            <DropdownMenuLabel className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                              <Building2 className="size-3" />
+                              <span className="truncate">{group.bmName}</span>
+                            </DropdownMenuLabel>
+                            {group.items.map((ch) => {
+                              const selected = ch.id === activeConfigId;
+                              const chHealth = healthByConfigId[ch.id];
+                              const chQuality = chHealth
+                                ? getQualityMeta(chHealth.quality_rating)
+                                : null;
+                              return (
+                                <DropdownMenuItem
+                                  key={ch.id}
+                                  onClick={() => handleSelectChannel(ch.id)}
+                                  className="flex items-center justify-between gap-2 py-2 cursor-pointer"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={cn(
+                                          'size-2 shrink-0 rounded-full',
+                                          chQuality
+                                            ? chQuality.dotClass
+                                            : ch.status === 'connected'
+                                              ? 'bg-emerald-500/70'
+                                              : 'bg-muted-foreground/40',
+                                        )}
+                                      />
+                                      <span className="truncate text-xs font-semibold text-foreground">
+                                        {ch.label || ch.display_phone || ch.phone_number_id}
+                                      </span>
+                                      {ch.is_primary && (
+                                        <span className="rounded bg-primary/10 px-1 py-0.5 text-[9.5px] font-medium text-primary">
+                                          Principal
+                                        </span>
+                                      )}
+                                    </div>
+                                    {ch.display_phone && (
+                                      <p className="pl-3.5 font-mono text-[11px] text-muted-foreground">
+                                        {ch.display_phone}
+                                      </p>
+                                    )}
+                                  </div>
+                                  {selected && (
+                                    <Check className="size-3.5 shrink-0 text-primary" />
+                                  )}
+                                </DropdownMenuItem>
+                              );
+                            })}
+                          </DropdownMenuGroup>
+                        </div>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <>
+                    <span className="text-sm font-semibold text-foreground truncate">
+                      {displayTitle}
+                    </span>
+                    {displayPhone && (
+                      <span className="text-xs font-mono text-muted-foreground">
+                        {displayPhone}
+                      </span>
+                    )}
+                    {activeBmName && (
+                      <span className="hidden sm:inline-flex items-center gap-1 rounded border border-border bg-muted/60 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                        <Building2 className="size-2.5 opacity-70" />
+                        {activeBmName}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+              <p className="text-xs text-muted-foreground truncate">
+                {quality.description}
+              </p>
+            </div>
+          </div>
+
+          {/* Right: Health Scale + Status + Daily Limit + Expand All + Refresh */}
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            {/* Escala Visual: Baixa | Média | Boa */}
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5">
+              <Activity className="size-3.5 text-muted-foreground shrink-0" />
+              <span className="text-xs text-muted-foreground">
+                Saúde do número:
+              </span>
+              <div className="inline-flex items-center gap-1 rounded-md bg-background/80 p-0.5 border border-border/60">
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    quality.level === 'low'
+                      ? 'bg-red-500 text-white font-semibold shadow-2xs'
+                      : 'text-muted-foreground/60',
+                  )}
+                >
+                  Baixa
+                </span>
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    quality.level === 'medium'
+                      ? 'bg-amber-500 text-white font-semibold shadow-2xs'
+                      : 'text-muted-foreground/60',
+                  )}
+                >
+                  Média
+                </span>
+                <span
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
+                    quality.level === 'good'
+                      ? 'bg-emerald-500 text-white font-semibold shadow-2xs'
+                      : 'text-muted-foreground/60',
+                  )}
+                >
+                  Boa
+                </span>
+              </div>
+            </div>
+
+            {/* Status da Conexão */}
+            <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+              <Wifi className="size-3.5 text-muted-foreground" />
+              <span className="text-muted-foreground">Status:</span>
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold',
+                  statusMeta.className,
+                )}
+              >
+                <span
+                  className={cn(
+                    'size-1.5 rounded-full',
+                    statusMeta.tone === 'ok'
+                      ? 'bg-emerald-500'
+                      : statusMeta.tone === 'warn'
+                        ? 'bg-amber-500'
+                        : 'bg-red-500',
+                  )}
+                />
+                {statusMeta.label}
+              </span>
+            </div>
+
+            {/* Limite Diário + Cota Disponível (24h) */}
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-2.5 py-1.5 text-xs">
+              <Zap className="size-3.5 text-primary shrink-0" />
+              <span className="text-muted-foreground">Limite diário:</span>
+              <span className="font-bold text-foreground">{tierLabel}</span>
+              {activeHealth?.quota && activeHealth.quota.dailyLimit > 0 && (
+                <>
+                  <span className="text-border">|</span>
+                  <span className="text-muted-foreground">
+                    Disponível hoje:{' '}
+                    <strong className="text-emerald-600 dark:text-emerald-400">
+                      {activeHealth.quota.remainingToday.toLocaleString('pt-BR')}
+                    </strong>{' '}
+                    <span className="text-[11px]">
+                      ({activeHealth.quota.usedLast24h.toLocaleString('pt-BR')}{' '}
+                      usados em 24h)
+                    </span>
+                  </span>
+                </>
+              )}
+            </div>
+
+            {/* Ver todas as BMs / números (recolhido por padrão) */}
+            {canSwitch && (
+              <button
+                type="button"
+                onClick={() => setShowAll((prev) => !prev)}
+                className={cn(
+                  'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors cursor-pointer',
+                  showAll
+                    ? 'border-primary/40 bg-primary/10 text-primary'
+                    : 'border-border bg-muted/20 text-muted-foreground hover:bg-muted hover:text-foreground',
+                )}
+                title="Comparar saúde e limites de todas as BMs e números"
+              >
+                <Layers className="size-3.5" />
+                <span>{showAll ? 'Recolher' : `Ver todos (${channels.length})`}</span>
+                {showAll ? (
+                  <ChevronUp className="size-3" />
+                ) : (
+                  <ChevronDown className="size-3" />
+                )}
+              </button>
+            )}
+
+            {/* Atualizar */}
+            <button
+              type="button"
+              onClick={() => void handleRefresh()}
+              disabled={refreshing}
+              title={
+                showAll
+                  ? 'Atualizar todas as linhas agora'
+                  : 'Atualizar saúde desta linha agora'
+              }
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-muted/20 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw
+                className={cn('size-3.5', refreshing && 'animate-spin')}
+              />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ================= EXPANDABLE ALL-BMs OVERVIEW ================= */}
+      {canSwitch && showAll && (
+        <div className="border-t border-border bg-muted/15 px-4 py-3">
+          <div className="mb-2.5 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Visão geral por BM ({bmGroups.length}{' '}
+              {bmGroups.length === 1 ? 'BM' : 'BMs'} · {channels.length} números)
+            </span>
+            {loadingAll && (
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <Loader2 className="size-3 animate-spin" />
+                Consultando linhas na Meta...
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-col gap-3">
+            {bmGroups.map((group) => (
+              <div
+                key={group.bmName}
+                className="rounded-lg border border-border bg-card/80 overflow-hidden"
+              >
+                <div className="flex items-center justify-between border-b border-border/70 bg-muted/30 px-3 py-1.5">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-foreground">
+                    <Building2 className="size-3.5 text-primary" />
+                    {group.bmName}
+                  </span>
+                  <span className="text-[10.5px] text-muted-foreground">
+                    {group.items.length}{' '}
+                    {group.items.length === 1 ? 'número' : 'números'}
+                  </span>
                 </div>
 
-                {/* Indicadores de Saúde e Status */}
-                <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-                  {/* Escala Visual: Baixa | Média | Boa */}
-                  <div className="flex items-center gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-1.5">
-                    <Activity className="size-3.5 text-muted-foreground shrink-0" />
-                    <span className="text-xs text-muted-foreground">
-                      Saúde do número:
-                    </span>
-                    <div className="inline-flex items-center gap-1 rounded-md bg-background/80 p-0.5 border border-border/60">
-                      <span
-                        className={cn(
-                          'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
-                          quality.level === 'low'
-                            ? 'bg-red-500 text-white font-semibold shadow-2xs'
-                            : 'text-muted-foreground/60',
-                        )}
-                      >
-                        Baixa
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
-                          quality.level === 'medium'
-                            ? 'bg-amber-500 text-white font-semibold shadow-2xs'
-                            : 'text-muted-foreground/60',
-                        )}
-                      >
-                        Média
-                      </span>
-                      <span
-                        className={cn(
-                          'rounded px-2 py-0.5 text-[11px] font-medium transition-colors',
-                          quality.level === 'good'
-                            ? 'bg-emerald-500 text-white font-semibold shadow-2xs'
-                            : 'text-muted-foreground/60',
-                        )}
-                      >
-                        Boa
-                      </span>
-                    </div>
-                  </div>
+                <div className="divide-y divide-border/60">
+                  {group.items.map((ch) => {
+                    const item = healthByConfigId[ch.id];
+                    const isSelected = ch.id === activeConfigId;
+                    const q = getQualityMeta(item?.quality_rating);
+                    const st = formatPhoneStatus(item?.status);
+                    const tier = formatMessagingTier(item?.messaging_limit_tier);
 
-                  {/* Status da Conexão */}
-                  <div className="flex items-center gap-1.5 rounded-lg border border-border bg-muted/30 px-3 py-1.5 text-xs">
-                    <Wifi className="size-3.5 text-muted-foreground" />
-                    <span className="text-muted-foreground">Status:</span>
-                    <span
-                      className={cn(
-                        'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold',
-                        statusMeta.className,
-                      )}
-                    >
-                      <span
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => handleSelectChannel(ch.id)}
                         className={cn(
-                          'size-1.5 rounded-full',
-                          statusMeta.tone === 'ok'
-                            ? 'bg-emerald-500'
-                            : statusMeta.tone === 'warn'
-                              ? 'bg-amber-500'
-                              : 'bg-red-500',
+                          'flex w-full flex-col gap-2 px-3 py-2 text-left transition-colors hover:bg-muted/40 sm:flex-row sm:items-center sm:justify-between cursor-pointer',
+                          isSelected && 'bg-primary/5',
                         )}
-                      />
-                      {statusMeta.label}
-                    </span>
-                  </div>
-
-                  {/* Limite Diário + Cota Disponível (24h) */}
-                  <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/25 bg-primary/5 px-3 py-1.5 text-xs">
-                    <Zap className="size-3.5 text-primary shrink-0" />
-                    <span className="text-muted-foreground">Limite diário:</span>
-                    <span className="font-bold text-foreground">
-                      {tierLabel}
-                    </span>
-                    {item.quota && item.quota.dailyLimit > 0 && (
-                      <>
-                        <span className="text-border">|</span>
-                        <span className="text-muted-foreground">
-                          Disponível hoje:{' '}
-                          <strong className="text-emerald-600 dark:text-emerald-400">
-                            {item.quota.remainingToday.toLocaleString('pt-BR')}
-                          </strong>{' '}
-                          <span className="text-[11px]">
-                            ({item.quota.usedLast24h.toLocaleString('pt-BR')} usados em 24h)
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={cn(
+                              'size-2 shrink-0 rounded-full',
+                              item ? q.dotClass : 'bg-muted-foreground/40',
+                            )}
+                          />
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {ch.label || item?.verified_name || 'WhatsApp Oficial'}
                           </span>
-                        </span>
-                      </>
-                    )}
-                  </div>
+                          <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                            {item?.display_phone_number || ch.display_phone || ''}
+                          </span>
+                          {ch.is_primary && (
+                            <Badge
+                              variant="outline"
+                              className="border-primary/30 bg-primary/10 text-primary text-[9.5px] px-1.5 py-0"
+                            >
+                              Principal
+                            </Badge>
+                          )}
+                          {isSelected && (
+                            <Badge
+                              variant="outline"
+                              className="border-emerald-500/30 bg-emerald-500/10 text-emerald-500 text-[9.5px] px-1.5 py-0"
+                            >
+                              Selecionado
+                            </Badge>
+                          )}
+                        </div>
 
-                  {phones.length === 1 && (
-                    <button
-                      type="button"
-                      onClick={() => void fetchHealth()}
-                      title="Atualizar saúde do número"
-                      className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-muted/20 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                    >
-                      <RefreshCw className="size-3.5" />
-                    </button>
-                  )}
+                        {item === undefined ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                            <Loader2 className="size-3 animate-spin" />
+                            Carregando...
+                          </span>
+                        ) : item === null ? (
+                          <span className="text-[11px] text-muted-foreground">
+                            Indisponível no momento
+                          </span>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-semibold',
+                                q.badgeClass,
+                              )}
+                            >
+                              Saúde: {q.shortLabel}
+                            </span>
+                            <span
+                              className={cn(
+                                'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium',
+                                st.className,
+                              )}
+                            >
+                              {st.label}
+                            </span>
+                            <span className="inline-flex items-center gap-1 rounded-md border border-border bg-muted/40 px-2 py-0.5 text-foreground">
+                              <Zap className="size-3 text-primary" />
+                              <strong>{tier}</strong>
+                              {item.quota && item.quota.dailyLimit > 0 && (
+                                <span className="text-muted-foreground">
+                                  · Disp:{' '}
+                                  <strong className="text-emerald-600 dark:text-emerald-400">
+                                    {item.quota.remainingToday.toLocaleString(
+                                      'pt-BR',
+                                    )}
+                                  </strong>
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            );
-          })}
+            ))}
+          </div>
         </div>
       )}
     </div>
