@@ -22,9 +22,19 @@ export function verifyMetaWebhookSignature(
   rawBody: string,
   signatureHeader: string | null,
 ): boolean {
+  const extraSecrets = Object.entries(process.env)
+    .filter(
+      ([key, val]) =>
+        key.startsWith('META_APP_SECRET_') &&
+        typeof val === 'string' &&
+        val.trim().length > 0,
+    )
+    .map(([, val]) => val as string)
+
   const rawSecrets = [
     process.env.META_APP_SECRET ?? '',
     process.env.META_APP_SECRETS ?? '',
+    ...extraSecrets,
   ]
     .join(',')
     .split(',')

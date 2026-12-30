@@ -49,17 +49,20 @@ describe("verifyMetaWebhookSignature", () => {
     expect(verifyMetaWebhookSignature("{}", "sha256=tooshort")).toBe(false);
   });
 
-  describe("multi-BM comma-separated secrets", () => {
+  describe("multi-BM comma-separated and prefixed secrets", () => {
     const originalSecret = process.env.META_APP_SECRET;
     afterEach(() => {
       process.env.META_APP_SECRET = originalSecret;
+      delete process.env.META_APP_SECRET_JCH;
     });
 
     it("accepts requests signed by any configured Meta App Secret", () => {
       process.env.META_APP_SECRET = "secret_bm_1, secret_bm_2";
+      process.env.META_APP_SECRET_JCH = "secret_bm_3";
       const body = '{"entry":[]}';
       expect(verifyMetaWebhookSignature(body, signedHeader(body, "secret_bm_1"))).toBe(true);
       expect(verifyMetaWebhookSignature(body, signedHeader(body, "secret_bm_2"))).toBe(true);
+      expect(verifyMetaWebhookSignature(body, signedHeader(body, "secret_bm_3"))).toBe(true);
       expect(verifyMetaWebhookSignature(body, signedHeader(body, "secret_other"))).toBe(false);
     });
   });
