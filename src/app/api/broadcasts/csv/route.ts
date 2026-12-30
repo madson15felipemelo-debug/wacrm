@@ -8,13 +8,35 @@ import { brazilMobileVariants } from '@/lib/whatsapp/phone-utils'
 import { extractVariableIndices } from '@/lib/whatsapp/template-validators'
 import { resolveWhatsAppConfig } from '@/lib/whatsapp/resolve-config'
 
-export const maxDuration = 60
+export const maxDuration = 120
 
 /** Largest audience a single CSV broadcast can carry. */
 const MAX_CSV_RECIPIENTS = 5000
 const LOOKUP_CHUNK = 500
-const INSERT_CHUNK = 200
+const CONTACT_INSERT_CHUNK = 500
+const CUSTOM_VALUE_CHUNK = 500
+const RECIPIENT_INSERT_CHUNK = 1000
+const DB_CONCURRENCY = 4
 const NAME_UPDATE_CONCURRENCY = 20
+
+async function runWithConcurrency<T>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return
+  let idx = 0
+  const runners = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (idx < items.length) {
+        const current = items[idx++]
+        await worker(current)
+      }
+    },
+  )
+  await Promise.all(runners)
+}
 
 /**
  * POST /api/broadcasts/csv
@@ -195,8 +217,11 @@ export async function POST(request: Request) {
     const variants = [...csvPhoneByVariant.keys()]
     const matched = new Map<string, { id: string; name: string | null; exact: boolean }>()
 
+    const variantChunks: string[][] = []
     for (let i = 0; i < variants.length; i += LOOKUP_CHUNK) {
-      const chunk = variants.slice(i, i + LOOKUP_CHUNK)
+      variantChunks.push(variants.slice(i, i + LOOKUP_CHUNK))
+    }
+    await runWithConcurrency(variantChunks, DB_CONCURRENCY, async (chunk) => {
       const { data: existing, error } = await admin
         .from('contacts')
         .select('id, phone_normalized, name')
@@ -212,7 +237,7 @@ export async function POST(request: Request) {
           matched.set(csvPhone, { id: c.id, name: c.name, exact })
         }
       }
-    }
+    })
     for (const [phone, c] of matched) {
       contactIdByPhone.set(phone, c.id)
       const csvName = nameByPhone.get(phone)
@@ -232,8 +257,11 @@ export async function POST(request: Request) {
     }
 
     const missing = phones.filter((p) => !contactIdByPhone.has(p))
-    for (let i = 0; i < missing.length; i += INSERT_CHUNK) {
-      const slice = missing.slice(i, i + INSERT_CHUNK)
+    const missingChunks: string[][] = []
+    for (let i = 0; i < missing.length; i += CONTACT_INSERT_CHUNK) {
+      missingChunks.push(missing.slice(i, i + CONTACT_INSERT_CHUNK))
+    }
+    await runWithConcurrency(missingChunks, DB_CONCURRENCY, async (slice) => {
       const chunk = slice.map((phone) => ({
         account_id: accountId,
         user_id: user.id,
@@ -248,30 +276,56 @@ export async function POST(request: Request) {
         for (const c of inserted ?? []) {
           contactIdByPhone.set(c.phone.replace(/\D/g, ''), c.id)
         }
-        continue
+        return
       }
-      // Fallback row-by-row if a concurrent or variant duplicate occurred
-      for (const row of chunk) {
-        const { data: one } = await admin
+      // Fast batch recovery if a concurrent insert raced with us:
+      // look up whichever phones already exist in one query, then insert only the rest.
+      const { data: racedRows } = await admin
+        .from('contacts')
+        .select('id, phone_normalized')
+        .eq('account_id', accountId)
+        .in('phone_normalized', slice)
+      const racedMap = new Map<string, string>(
+        (racedRows ?? []).map((r) => [r.phone_normalized as string, r.id as string]),
+      )
+      for (const [pn, cid] of racedMap) {
+        contactIdByPhone.set(pn, cid)
+      }
+      const stillMissing = chunk.filter((row) => !racedMap.has(row.phone))
+      if (stillMissing.length > 0) {
+        const { data: retryInserted, error: retryErr } = await admin
           .from('contacts')
-          .insert(row)
+          .insert(stillMissing)
           .select('id, phone')
-          .maybeSingle()
-        if (one) {
-          contactIdByPhone.set(one.phone.replace(/\D/g, ''), one.id)
-        } else {
-          const { data: existingOne } = await admin
+        if (!retryErr) {
+          for (const c of retryInserted ?? []) {
+            contactIdByPhone.set(c.phone.replace(/\D/g, ''), c.id)
+          }
+          return
+        }
+        // Final row-by-row safety net only for the remaining subset
+        for (const row of stillMissing) {
+          const { data: one } = await admin
             .from('contacts')
+            .insert(row)
             .select('id, phone')
-            .eq('account_id', accountId)
-            .eq('phone_normalized', row.phone)
             .maybeSingle()
-          if (existingOne) {
-            contactIdByPhone.set(row.phone, existingOne.id)
+          if (one) {
+            contactIdByPhone.set(one.phone.replace(/\D/g, ''), one.id)
+          } else {
+            const { data: existingOne } = await admin
+              .from('contacts')
+              .select('id, phone')
+              .eq('account_id', accountId)
+              .eq('phone_normalized', row.phone)
+              .maybeSingle()
+            if (existingOne) {
+              contactIdByPhone.set(row.phone, existingOne.id)
+            }
           }
         }
       }
-    }
+    })
 
     // CSV columns named like a contact custom field (Contrato, Valor,
     // Vencimento…) are saved on the contact, so the agent sees them in
@@ -322,12 +376,16 @@ export async function POST(request: Request) {
         }
       }
       const list = [...valueRows.values()]
-      for (let i = 0; i < list.length; i += INSERT_CHUNK) {
+      const cfChunks: Array<typeof list> = []
+      for (let i = 0; i < list.length; i += CUSTOM_VALUE_CHUNK) {
+        cfChunks.push(list.slice(i, i + CUSTOM_VALUE_CHUNK))
+      }
+      await runWithConcurrency(cfChunks, DB_CONCURRENCY, async (chunk) => {
         const { error } = await admin
           .from('contact_custom_values')
-          .upsert(list.slice(i, i + INSERT_CHUNK), { onConflict: 'contact_id,custom_field_id' })
+          .upsert(chunk, { onConflict: 'contact_id,custom_field_id' })
         if (error) throw error
-      }
+      })
     }
 
     // Both spellings of one BR mobile in the same CSV now resolve to the
@@ -406,12 +464,16 @@ export async function POST(request: Request) {
         template_params: row.params,
       }
     })
-    for (let i = 0; i < recipients.length; i += INSERT_CHUNK) {
+    const recipientChunks: Array<typeof recipients> = []
+    for (let i = 0; i < recipients.length; i += RECIPIENT_INSERT_CHUNK) {
+      recipientChunks.push(recipients.slice(i, i + RECIPIENT_INSERT_CHUNK))
+    }
+    await runWithConcurrency(recipientChunks, DB_CONCURRENCY, async (chunk) => {
       const { error } = await admin
         .from('broadcast_recipients')
-        .insert(recipients.slice(i, i + INSERT_CHUNK))
+        .insert(chunk)
       if (error) throw error
-    }
+    })
 
     return NextResponse.json({
       broadcastId: broadcast.id,
